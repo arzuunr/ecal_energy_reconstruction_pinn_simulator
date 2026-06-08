@@ -2,7 +2,7 @@
 
 A real-time 3D interactive visualization of particle collision events from the CMS (Compact Muon Solenoid) detector at CERN. Built with Three.js, Flask, and Chart.js.
 
-## 🎯 Features
+## Features
 
 ### 3D Visualization
 - **CMS Detector Geometry**: Interactive 3D model of the detector with barrel and endcap visualization
@@ -31,7 +31,7 @@ A real-time 3D interactive visualization of particle collision events from the C
 - **Event Slider**: Jump to any event
 - **Event Info Panel**: Displays event ID, collision energy, timestamp, particle count
 
-## 🚀 Quick Start
+## Quick Start
 
 ### Requirements
 - Python 3.9+
@@ -159,7 +159,7 @@ Get pre-computed statistics for an event.
 ### GET /api/detector/geometry
 Get detector geometry file (GLTF model).
 
-## 🎮 Keyboard Shortcuts
+## Keyboard Shortcuts
 
 | Key | Action |
 |-----|--------|
@@ -171,7 +171,7 @@ Get detector geometry file (GLTF model).
 | **2** | End-cap view |
 | **3** | Top view |
 
-## 📊 Physics Details
+## Physics Details
 
 ### Event Generation
 - **Collision Energy**: 8 TeV (CMS Run-2)
@@ -190,7 +190,7 @@ Get detector geometry file (GLTF model).
 - Cluster positions converted to detector coordinates
 - Size and color represent deposited energy (Viridis colormap: blue=low, red=high)
 
-## 🗄️ Data Storage
+## Data Storage
 
 Events are cached in SQLite database (`events.db`) with three tables:
 
@@ -200,7 +200,7 @@ Events are cached in SQLite database (`events.db`) with three tables:
 
 To regenerate events, delete `events.db` and restart the server.
 
-## 🐳 Docker Deployment
+## Docker Deployment
 
 Build and run the visualization in a Docker container:
 
@@ -211,7 +211,7 @@ docker run -p 5001:5001 cms-visualization
 
 Access at `http://localhost:5001`
 
-## 📁 Project Structure
+## Project Structure
 
 ```
 .
@@ -231,7 +231,7 @@ Access at `http://localhost:5001`
 └── README.md                        # This file
 ```
 
-## 🔧 Configuration
+## Configuration
 
 Edit `config.py` to customize:
 
@@ -242,7 +242,7 @@ API_PORT = 5001                # Flask server port
 HISTOGRAM_BINS = 50            # Chart histogram resolution
 ```
 
-## 🧪 Testing
+## Testing
 
 Run unit tests:
 
@@ -256,7 +256,7 @@ Tests verify:
 - API endpoint responses
 - Physics constraints (energy conservation, shower profiles)
 
-## 🎨 Customization
+## Customization
 
 ### Color Scheme
 Edit particle colors in `config.py`:
@@ -273,17 +273,17 @@ PARTICLE_COLORS = {
 - Limit ECAL clusters with threshold adjustment in `generate_ecal_clusters()`
 - Use `API_DEBUG = False` in production
 
-## 🤝 Physics References
+## Physics References
 
 - CMS Collaboration (2021): "Electron and photon reconstruction and identification with the CMS experiment at the CERN LHC" - JINST 16, P05014
 - CMS ECAL Technical Design Report - CERN-LHCC-97-033
 - GEANT4 Physics Guide v10.7
 
-## 📝 License
+## License
 
 Open source - educational use
 
-## 🙋 Support
+## Support
 
 For issues or questions:
 1. Check the browser console for JavaScript errors
