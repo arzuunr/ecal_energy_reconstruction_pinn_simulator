@@ -1,0 +1,22 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.env
+
+# OS
+.DS_Store
+
+# Generated / local runtime
+events.db
+*.log
+
+# Large datasets (download separately)
+*.hdf5
+
+# IDE
+.idea/
+.vscode/
+.cursor/

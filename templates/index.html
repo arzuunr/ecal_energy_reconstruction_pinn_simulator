@@ -1,0 +1,3068 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
+    <meta http-equiv="Pragma" content="no-cache">
+    <meta http-equiv="Expires" content="0">
+    <title>CMS ECAL Energy Reconstruction — PINN vs Neural Network</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,600;0,9..40,700&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/GLTFLoader.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js@3.9.1/dist/chart.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@tweenjs/tween.js@18.6.4/dist/tween.umd.js"></script>
+
+    <style>
+        :root {
+            --bg: #0a0e1a;
+            --panel: rgba(255, 255, 255, 0.04);
+            --border: rgba(255, 255, 255, 0.1);
+            --grid: rgba(255, 255, 255, 0.06);
+            --pinn: #00d4ff;
+            --nn: #ff6b35;
+            --truth: #39ff14;
+            --muted: #6b7a99;
+            --text: #e2e8f4;
+        }
+
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+
+        body {
+            font-family: 'DM Sans', system-ui, sans-serif;
+            background: var(--bg);
+            color: var(--text);
+            height: 100vh;
+            overflow: hidden;
+            position: relative;
+        }
+
+        body::before {
+            content: '';
+            position: fixed;
+            inset: 0;
+            background:
+                repeating-linear-gradient(0deg, transparent, transparent 2px, rgba(0,0,0,0.03) 2px, rgba(0,0,0,0.03) 4px),
+                radial-gradient(ellipse at 20% 0%, rgba(0, 212, 255, 0.04), transparent 50%);
+            pointer-events: none;
+            z-index: 0;
+        }
+
+        .app-root { position: relative; z-index: 1; display: flex; flex-direction: column; height: 100vh; }
+
+        /* Header */
+        .header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            padding: 10px 20px;
+            border-bottom: 1px solid var(--border);
+            background: rgba(10, 14, 26, 0.95);
+            flex-shrink: 0;
+        }
+
+        .header h1 {
+            font-size: 1.05rem;
+            font-weight: 700;
+            letter-spacing: -0.02em;
+        }
+
+        .header .subtitle {
+            font-size: 0.72rem;
+            color: var(--muted);
+            margin-top: 2px;
+        }
+
+        .badge-row {
+            display: flex;
+            gap: 8px;
+            align-items: center;
+            flex-wrap: wrap;
+        }
+
+        .badge {
+            font-family: 'JetBrains Mono', monospace;
+            font-size: 0.65rem;
+            padding: 4px 10px;
+            border-radius: 3px;
+            border: 1px solid var(--border);
+            background: var(--panel);
+            color: var(--muted);
+            text-transform: uppercase;
+            letter-spacing: 0.06em;
+        }
+
+        .thesis-link {
+            font-size: 0.75rem;
+            color: var(--pinn);
+            text-decoration: none;
+            border: 1px solid rgba(0, 212, 255, 0.3);
+            padding: 5px 12px;
+            border-radius: 3px;
+        }
+
+        /* Prevent browser visited-link purple from leaking onto the Thesis link */
+        .thesis-link:visited { color: var(--pinn); text-decoration: none; }
+        .thesis-link:hover   { background: rgba(0, 212, 255, 0.08); }
+
+        /* Main layout */
+        .main {
+            display: flex;
+            flex: 1;
+            min-height: 0;
+        }
+
+        .viewport-col {
+            flex: 0 0 65%;
+            display: flex;
+            flex-direction: column;
+            border-right: 1px solid var(--border);
+            min-width: 0;
+        }
+
+        .viewport-toolbar {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            padding: 8px 14px;
+            border-bottom: 1px solid var(--border);
+            background: var(--panel);
+            flex-wrap: wrap;
+            gap: 8px;
+            /* Stay on top of the Three.js canvas at all times */
+            position: relative;
+            z-index: 10;
+            flex-shrink: 0;
+        }
+
+        .event-readout {
+            display: flex;
+            gap: 16px;
+            flex-wrap: wrap;
+        }
+
+        .readout-item label {
+            display: block;
+            font-size: 0.6rem;
+            text-transform: uppercase;
+            letter-spacing: 0.1em;
+            color: var(--muted);
+        }
+
+        .readout-item span {
+            font-family: 'JetBrains Mono', monospace;
+            font-size: 0.8rem;
+            color: var(--truth);
+        }
+
+        .cam-btns { display: flex; gap: 6px; flex-wrap: wrap; }
+
+        .cam-btns button, .playback button {
+            font-family: 'DM Sans', sans-serif;
+            font-size: 0.7rem;
+            font-weight: 600;
+            padding: 5px 10px;
+            background: var(--panel);
+            border: 1px solid var(--border);
+            color: var(--text);
+            border-radius: 3px;
+            cursor: pointer;
+            transition: border-color 0.15s, color 0.15s, background 0.15s;
+            /* Ensure buttons are always clickable above the canvas */
+            position: relative;
+            z-index: 11;
+            pointer-events: all;
+            user-select: none;
+        }
+
+        .cam-btns button:hover, .playback button:hover {
+            border-color: var(--pinn);
+            color: var(--pinn);
+            background: rgba(0, 212, 255, 0.08);
+        }
+
+        .cam-btns button:active, .playback button:active {
+            background: rgba(0, 212, 255, 0.18);
+        }
+
+        .canvas-wrap {
+            flex: 1;
+            position: relative;
+            min-height: 200px;
+            /* Clip Three.js canvas to this container — prevents layout overflow */
+            overflow: hidden;
+        }
+
+        #canvas {
+            display: block;
+            width: 100%;
+            height: 100%;
+        }
+
+        .canvas-hint {
+            position: absolute;
+            bottom: 8px;
+            left: 12px;
+            font-size: 0.6rem;
+            color: var(--muted);
+            pointer-events: none;
+        }
+
+        .physics-badge {
+            position: absolute;
+            top: 10px;
+            left: 12px;
+            font-size: 0.62rem;
+            font-family: 'JetBrains Mono', monospace;
+            padding: 4px 8px;
+            background: rgba(0, 212, 255, 0.12);
+            border: 1px solid rgba(0, 212, 255, 0.35);
+            color: var(--pinn);
+            border-radius: 3px;
+            display: none;
+        }
+
+        .physics-badge.visible { display: block; }
+
+        /* Analytics panel */
+        .analytics-col {
+            flex: 0 0 35%;
+            overflow-y: auto;
+            background: rgba(8, 12, 22, 0.6);
+            padding: 10px;
+            display: flex;
+            flex-direction: column;
+            gap: 10px;
+        }
+
+        .panel {
+            background: var(--panel);
+            border: 1px solid var(--border);
+            border-radius: 4px;
+            padding: 10px 12px;
+        }
+
+        .panel-title {
+            font-size: 0.62rem;
+            text-transform: uppercase;
+            letter-spacing: 0.12em;
+            color: var(--muted);
+            margin-bottom: 8px;
+        }
+
+        .mae-row {
+            display: flex;
+            justify-content: space-between;
+            font-family: 'JetBrains Mono', monospace;
+            font-size: 0.72rem;
+            margin-top: 6px;
+        }
+
+        .mae-pinn { color: var(--pinn); }
+        .mae-nn { color: var(--nn); }
+
+        .insight-note {
+            font-size: 0.68rem;
+            color: var(--muted);
+            margin-top: 8px;
+            line-height: 1.4;
+            border-left: 2px solid var(--pinn);
+            padding-left: 8px;
+        }
+
+        .z-calibration {
+            font-family: 'JetBrains Mono', monospace;
+            font-size: 0.7rem;
+            line-height: 1.6;
+        }
+
+        .z-calibration .highlight { color: var(--truth); }
+
+        .chart-box {
+            position: relative;
+            height: 140px;
+        }
+
+        .chart-box.tall { height: 160px; }
+        .chart-box.short { height: 110px; }
+
+        /* Playback */
+        .playback {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 12px;
+            padding: 10px 16px;
+            border-top: 1px solid var(--border);
+            background: var(--panel);
+            flex-shrink: 0;
+            /* Always above canvas; buttons must be clickable */
+            position: relative;
+            z-index: 10;
+        }
+
+        .playback .play-btn { border-color: var(--truth); color: var(--truth); }
+
+        .event-slider {
+            flex: 1;
+            max-width: 320px;
+            accent-color: var(--pinn);
+        }
+
+        .event-counter {
+            font-family: 'JetBrains Mono', monospace;
+            font-size: 0.75rem;
+            color: var(--muted);
+            min-width: 70px;
+        }
+
+        /* Tooltip */
+        #tooltip {
+            position: fixed;
+            display: none;
+            background: rgba(10, 14, 26, 0.96);
+            border: 1px solid var(--pinn);
+            padding: 10px 12px;
+            border-radius: 4px;
+            font-size: 0.7rem;
+            font-family: 'JetBrains Mono', monospace;
+            pointer-events: none;
+            z-index: 1000;
+            max-width: 260px;
+            line-height: 1.5;
+        }
+
+        #tooltip.visible { display: block; }
+
+        #tooltip .tooltip-title {
+            color: var(--pinn);
+            font-weight: 600;
+            margin-bottom: 4px;
+        }
+
+        #tooltip .tooltip-coords {
+            color: var(--muted);
+            font-size: 0.65rem;
+        }
+
+        #canvas.crystal-hover { cursor: pointer; }
+        #canvas.crystal-zoom { cursor: crosshair; }
+
+        /* About */
+        .about-toggle {
+            width: 100%;
+            text-align: left;
+            background: none;
+            border: none;
+            color: var(--muted);
+            font-size: 0.7rem;
+            cursor: pointer;
+            padding: 4px 0;
+        }
+
+        .about-body {
+            display: none;
+            font-size: 0.72rem;
+            color: var(--muted);
+            line-height: 1.5;
+            margin-top: 6px;
+        }
+
+        .about-body.open { display: block; }
+
+        .loading-overlay {
+            position: fixed;
+            inset: 0;
+            background: rgba(10, 14, 26, 0.85);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            z-index: 2000;
+            font-family: 'JetBrains Mono', monospace;
+            color: var(--pinn);
+        }
+
+        .loading-overlay.hidden { display: none; }
+
+        .legend {
+            display: flex;
+            gap: 12px;
+            font-size: 0.65rem;
+            margin-top: 4px;
+        }
+
+        .legend span::before {
+            content: '';
+            display: inline-block;
+            width: 8px;
+            height: 8px;
+            border-radius: 50%;
+            margin-right: 4px;
+            vertical-align: middle;
+        }
+
+        .legend .truth::before { background: var(--truth); }
+        .legend .pinn::before  { background: var(--pinn); }
+        .legend .nn::before    { background: var(--nn); }
+
+        /* Explicit text colors — prevent browser default purple/strikethrough inheritance */
+        .legend .truth { color: var(--truth); text-decoration: none; }
+        .legend .pinn  { color: var(--pinn);  text-decoration: none; }
+        .legend .nn    { color: var(--nn);    text-decoration: none; }
+        .legend span   { text-decoration: none; }
+
+        /* Blanket guard: nothing in the analytics sidebar should be struck-through */
+        .analytics-col * { text-decoration: none; }
+
+        .ablation-btn {
+            font-size: 0.75rem;
+            font-weight: 600;
+            color: var(--nn);
+            text-decoration: none;
+            border: 1px solid rgba(255, 107, 53, 0.4);
+            padding: 5px 12px;
+            border-radius: 3px;
+            background: rgba(255, 107, 53, 0.06);
+            cursor: pointer;
+            font-family: 'DM Sans', sans-serif;
+        }
+
+        .ablation-btn:hover {
+            background: rgba(255, 107, 53, 0.14);
+            border-color: var(--nn);
+        }
+
+        /* Ablation modal */
+        .modal-overlay {
+            display: none;
+            position: fixed;
+            inset: 0;
+            z-index: 2000;
+            background: rgba(4, 8, 18, 0.88);
+            backdrop-filter: blur(4px);
+            align-items: center;
+            justify-content: center;
+            padding: 20px;
+        }
+
+        .modal-overlay.open { display: flex; }
+
+        .modal-panel {
+            background: rgba(12, 18, 32, 0.98);
+            border: 1px solid var(--border);
+            border-radius: 6px;
+            width: min(720px, 96vw);
+            max-height: 90vh;
+            overflow-y: auto;
+            padding: 18px 20px;
+            box-shadow: 0 20px 60px rgba(0, 0, 0, 0.5);
+        }
+
+        .modal-header {
+            display: flex;
+            align-items: flex-start;
+            justify-content: space-between;
+            gap: 12px;
+            margin-bottom: 14px;
+        }
+
+        .modal-header h2 {
+            font-size: 0.95rem;
+            font-weight: 700;
+            letter-spacing: -0.02em;
+        }
+
+        .modal-header p {
+            font-size: 0.72rem;
+            color: var(--muted);
+            margin-top: 4px;
+            line-height: 1.45;
+        }
+
+        .modal-close {
+            font-size: 1.2rem;
+            line-height: 1;
+            padding: 4px 10px;
+            background: var(--panel);
+            border: 1px solid var(--border);
+            color: var(--muted);
+            border-radius: 3px;
+            cursor: pointer;
+            flex-shrink: 0;
+        }
+
+        .modal-close:hover { color: var(--text); border-color: var(--pinn); }
+
+        .ablation-headline {
+            font-family: 'JetBrains Mono', monospace;
+            font-size: 0.78rem;
+            color: var(--pinn);
+            background: rgba(0, 212, 255, 0.08);
+            border: 1px solid rgba(0, 212, 255, 0.25);
+            border-radius: 4px;
+            padding: 10px 12px;
+            margin-bottom: 14px;
+            line-height: 1.5;
+        }
+
+        .ablation-table {
+            width: 100%;
+            border-collapse: collapse;
+            font-family: 'JetBrains Mono', monospace;
+            font-size: 0.68rem;
+            margin-bottom: 14px;
+        }
+
+        .ablation-table th {
+            text-align: left;
+            color: var(--muted);
+            font-weight: 600;
+            text-transform: uppercase;
+            letter-spacing: 0.06em;
+            padding: 6px 8px;
+            border-bottom: 1px solid var(--border);
+        }
+
+        .ablation-table td {
+            padding: 7px 8px;
+            border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+            color: var(--text);
+        }
+
+        .ablation-table .col-pinn { color: var(--pinn); }
+        .ablation-table .col-nn { color: var(--nn); }
+        .ablation-table .col-good { color: var(--truth); }
+
+        .modal-section-title {
+            font-size: 0.62rem;
+            text-transform: uppercase;
+            letter-spacing: 0.12em;
+            color: var(--muted);
+            margin-bottom: 8px;
+        }
+
+        .chart-box.loss-curves { height: 220px; }
+        .chart-box.resolution-curve { height: 240px; margin-top: 10px; }
+
+        @media (max-width: 900px) {
+            .main { flex-direction: column; }
+            .viewport-col, .analytics-col { flex: none; }
+            .viewport-col { height: 55vh; }
+            .analytics-col { height: 35vh; }
+        }
+    </style>
+</head>
+<body>
+    <div class="loading-overlay" id="loading">Loading CMS detector geometry…</div>
+    <div id="tooltip"></div>
+
+    <div class="app-root">
+        <header class="header">
+            <div>
+                <h1>CMS ECAL Energy Reconstruction — PINN vs Neural Network</h1>
+                <p class="subtitle">Interactive visualization of electromagnetic shower physics</p>
+            </div>
+            <div class="badge-row">
+                <span class="badge" id="eventCountBadge">{{ viz_count }} simulated events</span>
+                <span class="badge">CMS Open Data geometry</span>
+                <span class="badge">8 TeV</span>
+                <button type="button" class="ablation-btn" id="btnAblationStudy">View Ablation Study</button>
+                <a class="thesis-link" href="#" title="Thesis document">Thesis ↗</a>
+            </div>
+        </header>
+
+        <div class="main">
+            <section class="viewport-col">
+                <div class="viewport-toolbar">
+                    <div class="event-readout">
+                        <div class="readout-item">
+                            <label>Event</label>
+                            <span id="eventId">0</span>
+                        </div>
+                        <div class="readout-item">
+                            <label>True E</label>
+                            <span id="trueEnergy">— GeV</span>
+                        </div>
+                        <div class="readout-item">
+                            <label>η</label>
+                            <span id="eventEta">—</span>
+                        </div>
+                        <div class="readout-item">
+                            <label>φ</label>
+                            <span id="eventPhi">—</span>
+                        </div>
+                        <div class="readout-item">
+                            <label>Primary</label>
+                            <span id="primaryType">electron</span>
+                        </div>
+                    </div>
+                    <div class="cam-btns">
+                        <button type="button" id="camViewSide" data-camera-view="side">Side View</button>
+                        <button type="button" id="camViewEndcap" data-camera-view="endcap">End-cap View</button>
+                        <button type="button" id="camViewBarrel" data-camera-view="barrel">Barrel Detail</button>
+                        <button type="button" id="camViewEcalCrystal" data-camera-view="ecalCrystal">ECAL Crystal View</button>
+                        <button type="button" id="ecalModeBtn">ECAL Only</button>
+                        <button type="button" id="camViewReset">Reset</button>
+                        <button type="button" id="btn-pileup" onclick="togglePileup()">Pile-up OFF</button>
+                    </div>
+                </div>
+                <div class="canvas-wrap">
+                    <canvas id="canvas"></canvas>
+                    <div class="physics-badge" id="physicsBadge">Physics constraint active: Gaisser–Hillas</div>
+                    <div class="canvas-hint">Drag · scroll zoom · hover crystals · Shift+click zoom · dbl-click reset · 1/2/3/4 views</div>
+                </div>
+            </section>
+
+            <aside class="analytics-col">
+                <div class="panel">
+                    <div class="panel-title">Energy Reconstruction</div>
+                    <div class="chart-box">
+                        <canvas id="chart-energy"></canvas>
+                    </div>
+                    <div class="legend">
+                        <span class="truth">True</span>
+                        <span style="display:inline-flex;align-items:center;gap:4px;margin-right:8px">
+                            <span style="width:10px;height:10px;border-radius:50%;background:#f39c12;display:inline-block"></span>Measured
+                        </span>
+                        <span class="pinn">PINN</span>
+                        <span class="nn">Vanilla NN</span>
+                    </div>
+                    <div class="mae-row">
+                        <span class="mae-pinn" id="maePinn">{% if metrics %}PINN MAE: {{ "%.3f"|format(metrics.models['GH-PINN'].MAE) }} GeV (test N={{ metrics.test_size }}){% else %}PINN MAE: —{% endif %}</span>
+                        <span class="mae-nn" id="maeNn">{% if metrics %}Vanilla NN MAE: {{ "%.3f"|format(metrics.models['VanillaNN'].MAE) }} GeV{% else %}Vanilla NN MAE: —{% endif %}</span>
+                    </div>
+                    <div class="mae-row" style="margin-top:2px">
+                        <span style="color:#f39c12;font-size:11px" id="measuredOffset">Measured offset: — GeV vs True</span>
+                    </div>
+                    {% if metrics %}
+                    <p class="insight-note" id="metricsNote">Held-out test metrics ({{ (metrics.train_fraction|default(0.8) * 100)|int }}/{{ ((1 - metrics.train_fraction|default(0.8)) * 100)|int }} split): PINN R²={{ "%.3f"|format(metrics.models['GH-PINN'].R2) }}, Vanilla NN R²={{ "%.3f"|format(metrics.models['VanillaNN'].R2) }} · evaluated on {{ metrics.evaluated_on|default('test_set_only') }}</p>
+                    {% else %}
+                    <p class="insight-note" id="metricsNote">Loading reconstruction metrics…</p>
+                    {% endif %}
+                </div>
+
+                <div class="panel">
+                    <div class="panel-title">Shower Profile (Gaisser–Hillas)</div>
+                    <div class="chart-box tall">
+                        <canvas id="chart-shower"></canvas>
+                    </div>
+                </div>
+
+                <div id="pileup-panel" class="panel" style="display:none">
+                    <div class="panel-title">PILE-UP IMPACT (⟨μ⟩ = 6 vs Clean)</div>
+                    <div id="pileup-content">
+                        <!-- filled by showPileupPanel() -->
+                    </div>
+                </div>
+
+                <div class="panel">
+                    <div class="panel-title">p<sub>T</sub> Distribution (all events)</div>
+                    <div class="chart-box short">
+                        <canvas id="chart-pt"></canvas>
+                    </div>
+                </div>
+
+                <div class="panel">
+                    <div class="panel-title">Z → ee Calibration</div>
+                    <div class="z-calibration">
+                        Raw M<sub>Z</sub> = 90.36 GeV → Calibrated <span class="highlight">M<sub>Z</sub> = 91.12 GeV</span><br>
+                        PDG reference: 91.188 GeV · α = 1.00842<br>
+                        EB σ = 7.24 GeV · EE σ = 13.87 GeV
+                    </div>
+                    <div class="chart-box short" style="margin-top:8px">
+                        <canvas id="chart-zmass"></canvas>
+                    </div>
+                </div>
+
+                <div class="panel">
+                    <div class="panel-title">ECAL η–φ Occupancy</div>
+                    <div class="chart-box short">
+                        <canvas id="chart-occupancy"></canvas>
+                    </div>
+                </div>
+
+                <div class="panel">
+                    <button type="button" class="about-toggle" id="aboutToggle">▸ About this visualization</button>
+                    <div class="about-body" id="aboutBody">
+                        <p>This demo compares Physics-Informed Neural Networks (PINNs) with Gaussian shower constraints to vanilla neural networks for CMS ECAL energy reconstruction.
+                        PINNs improve reconstruction only when training data are scarce (N &lt; ~50 events); with full data, standard NNs perform better.
+                        Geometry from CERN FIREWORKS Open Data; shower profiles follow PbWO₄ Gaisser–Hillas parametrization.</p>
+                        <p style="margin-top:8px">
+                            <strong>Pile-up simulation:</strong> Events are generated with
+                            ⟨μ⟩ = 6 additional pp interactions (CMS Run-B 2011 conditions),
+                            modelled via Poisson-distributed soft deposits, per-voxel
+                            Gaussian noise (σ = 150 MeV), and a coherent pedestal offset.
+                            Use the <em>Pile-up toggle</em> to compare PINN vs Vanilla NN
+                            robustness under realistic pile-up.
+                        </p>
+                        <p style="margin-top:8px">
+                            <strong>E_measured:</strong> Raw calorimeter reading before
+                            offline reconstruction (includes leakage, dead material,
+                            and smearing). Calibrated via Z→ee scale factor α = 1.00820
+                            from CMS Open Data (2011 Run-B, √s = 7 TeV).
+                        </p>
+                    </div>
+                </div>
+            </aside>
+        </div>
+
+        <footer class="playback">
+            <button type="button" id="soundToggle" onclick="toggleSound()" title="Toggle sound"
+                style="background:rgba(255,255,255,0.08);border:1px solid rgba(255,255,255,0.15);color:#fff;padding:6px 10px;border-radius:6px;cursor:pointer;font-size:16px;">🔊</button>
+            <button type="button" onclick="if(window.app) app.previousEvent()">◀ Prev</button>
+            <button type="button" class="play-btn" id="playBtn" onclick="if(window.app) app.togglePlayback()">▶ Play</button>
+            <button type="button" onclick="if(window.app) app.nextEvent()">Next ▶</button>
+            <input type="range" class="event-slider" id="eventSlider" min="0" max="{{ [viz_count - 1, 0] | max }}" value="0"
+                   onchange="if(window.app) app.jumpToEvent(parseInt(this.value, 10))">
+            <span class="event-counter" id="eventCounter">1 / {{ viz_count }}</span>
+        </footer>
+    </div>
+
+    <div class="modal-overlay" id="ablationModal" role="dialog" aria-labelledby="ablationModalTitle">
+        <div class="modal-panel">
+            <div class="modal-header">
+                <div>
+                    <h2 id="ablationModalTitle">E<sub>dep</sub> Ablation Study</h2>
+                    <p>Baseline (9 features incl. E<sub>dep</sub>) vs shape-only (8 shower-shape features) · test N=<span id="ablationTestN">—</span></p>
+                </div>
+                <button type="button" class="modal-close" id="ablationModalClose" aria-label="Close">×</button>
+            </div>
+            <div class="ablation-headline" id="ablationHeadline">Loading ablation results…</div>
+            <div class="modal-section-title">Baseline vs Shape-Only (test MAE)</div>
+            <div id="ablationTableWrap">
+                <table class="ablation-table" id="ablationTable">
+                    <thead>
+                        <tr>
+                            <th>Model</th>
+                            <th>Baseline MAE</th>
+                            <th>Shape-Only MAE (5-fold CV)</th>
+                            <th>R² (shape)</th>
+                            <th>Δ MAE</th>
+                        </tr>
+                    </thead>
+                    <tbody id="ablationTableBody"></tbody>
+                </table>
+            </div>
+            <div class="modal-section-title">Model Training History (Loss Curves)</div>
+            <p style="font-size:0.68rem;color:var(--muted);margin-bottom:8px;line-height:1.4">
+                Validation MSE on held-out split (log scale). Shape-only PINN converges faster under Gaisser–Hillas physics constraints.
+            </p>
+            <div class="chart-box loss-curves">
+                <canvas id="chart-ablation-loss"></canvas>
+            </div>
+            <div class="modal-section-title" style="margin-top:14px">Energy Resolution (σ/E) vs True Energy</div>
+            <p style="font-size:0.68rem;color:var(--muted);margin-bottom:8px;line-height:1.4">
+                Standard calorimeter resolution σ<sub>E</sub>/E per energy bin (shape-only models, held-out test set).
+            </p>
+            <div class="chart-box resolution-curve">
+                <canvas id="chart-ablation-resolution"></canvas>
+            </div>
+        </div>
+    </div>
+
+    <script>
+    // ─── Profile normalisation helper ──────────────────────────────────
+    // Normalise an array to [0, 1] so measured and theory curves share the
+    // same y-axis scale regardless of their absolute energy magnitudes.
+    // Only considers positive values for the peak to ignore negative noise.
+    function normaliseProfile(arr) {
+        const positives = arr.filter(v => v > 0);
+        const peak = positives.length > 0 ? Math.max(...positives) : 1e-9;
+        return arr.map(v => Math.max(0, v) / peak);
+    }
+
+    const PARTICLE_ANIM_COLORS = {
+        electron: 0xff3333,
+        positron: 0xff3333,
+        photon: 0xffff00,
+        muon: 0x3399ff,
+        hadron: 0x33ff66,
+        pion: 0x33ff66
+    };
+
+    function mapSummaryToLightEvent(summary, index) {
+        return {
+            index,
+            energy_GeV: summary.true_energy_gev || 0,
+            eta: summary.eta ?? 0,
+            phi: summary.phi ?? 0,
+            pt: summary.pt || summary.true_energy_gev || 0,
+            primary: summary.primary || 'electron',
+            isZee: false
+        };
+    }
+
+    function mapServerEvent(data, eventId) {
+        const meta = data.reconstruction_meta || {};
+        const profile = meta.profile || [];
+        const depths = (meta.depths || profile.map((_, i) =>
+            (i * 25.8 / Math.max(profile.length - 1, 1)).toFixed(2)
+        )).map(String);
+        const particles = (data.particles || []).map(p => ({
+            type: p.type,
+            energy_gev: p.energy || p.pt || 0,
+            eta: p.eta,
+            phi: p.phi,
+            color: PARTICLE_ANIM_COLORS[p.type] || 0xffffff
+        }));
+        const maxE = Math.max(...profile, 1e-6);
+        const deposits = (data.ecal_clusters || []).slice(0, 40).map(c => ({
+            energy: c.energy,
+            eta: c.eta,
+            phi: c.phi,
+            x: c.x,
+            y: c.y,
+            z: c.z,
+            fraction: c.energy / maxE
+        }));
+        const E_measured = meta.E_measured_gev || (meta.true_energy_gev * 0.96);
+        return {
+            index: eventId,
+            energy_GeV: meta.true_energy_gev || 0,
+            eta: meta.eta ?? 0,
+            phi: meta.phi ?? 0,
+            pt: meta.pt || particles[0]?.energy_gev || 0,
+            profile,
+            profile_theory: meta.profile_theory || [],  // Gaisser-Hillas from backend
+            t_max: meta.t_max || null,
+            depths,
+            pinn_reco: meta.pinn_reco_gev || 0,
+            nn_reco: meta.nn_reco_gev || 0,
+            e_measured: E_measured,
+            primary: meta.primary || 'electron',
+            isZee: false,
+            particles,
+            deposits
+        };
+    }
+
+    function buildParticles(primary, energy, eta, phi, profile) {
+        const colors = { electron: 0xff3333, photon: 0xffdd00, hadron: 0x33ff66 };
+        const color = colors[primary] || 0xffffff;
+        const particles = [{
+            type: primary,
+            energy_gev: energy,
+            eta, phi,
+            color
+        }];
+        const nSecondaries = 2 + Math.floor(Math.random() * 4);
+        for (let i = 0; i < nSecondaries; i++) {
+            const frac = profile[Math.floor(Math.random() * profile.length)] / (energy + 1e-6);
+            particles.push({
+                type: i % 2 === 0 ? 'photon' : 'electron',
+                energy_gev: energy * frac * 0.3,
+                eta: eta + (Math.random() - 0.5) * 0.2,
+                phi: phi + (Math.random() - 0.5) * 0.3,
+                color: i % 2 === 0 ? 0xffdd00 : 0xff3333
+            });
+        }
+        return particles;
+    }
+
+    function buildDeposits(eta, phi, profile, totalEnergy) {
+        const maxE = Math.max(...profile, 1e-6);
+        const rECAL = 175;
+        return profile.map((e, i) => {
+            if (e < 0.01) return null;
+            const theta = 2 * Math.atan(Math.exp(-eta));
+            const z = (i - profile.length / 2) * 12;
+            const r = rECAL + (Math.random() - 0.5) * 8;
+            return {
+                energy: e,
+                eta,
+                phi,
+                x: r * Math.sin(theta) * Math.cos(phi),
+                y: r * Math.sin(theta) * Math.sin(phi),
+                z,
+                fraction: e / maxE
+            };
+        }).filter(Boolean);
+    }
+
+    function viridisColor(t) {
+        t = Math.max(0, Math.min(1, t));
+        if (t < 0.25) return new THREE.Color().setHSL(0.75, 0.9, 0.25 + t * 0.5);
+        if (t < 0.5) return new THREE.Color().setHSL(0.55, 0.85, 0.35);
+        if (t < 0.75) return new THREE.Color().setHSL(0.35, 0.9, 0.45);
+        return new THREE.Color().setHSL(0.05, 1, 0.55);
+    }
+
+    const CMS_SCENE_SCALE = 0.01;
+    /** Scene-unit offset: track starts this far outside the hit target */
+    const TRACK_OUTER_OFFSET_SCENE = 2.5;
+
+    /** CMS cylindrical coordinates (cm) → Three.js scene position */
+    function cmsRadialPositionScene(eta, phi, rCm, zCm = 0) {
+        const theta = 2 * Math.atan(Math.exp(-eta));
+        const x = rCm * Math.sin(theta) * Math.cos(phi);
+        const y = rCm * Math.sin(theta) * Math.sin(phi);
+        return cmsToScene(x, y, zCm);
+    }
+
+    /** Incoming particle direction in scene units (toward ECAL at η, φ) */
+    function particleDirectionScene(eta, phi) {
+        const d = cmsRadialPositionScene(eta, phi, 1, 0);
+        return d.lengthSq() > 1e-9 ? d.normalize() : new THREE.Vector3(0, 1, 0);
+    }
+
+    function classifySubsystem(name) {
+        const n = (name || '').toLowerCase();
+        if (/eregalgo|eefixed|esalgo|preshower|eealgo|ebalgo/.test(n)) return 'ecal';
+        if (/hcal|muon|pix|tracker|tob|tec|dt|csc|rpc|shield|beampipe/.test(n)) return 'non-ecal';
+        return 'other';
+    }
+
+    function cmsToScene(x, y, z) {
+        const s = CMS_SCENE_SCALE;
+        return new THREE.Vector3(x * s, z * s, -y * s);
+    }
+
+    /** Camera offsets in scene units (CMS_SCENE_SCALE = 0.01 → ECAL radius ≈ 1.3) */
+    const CAMERA_VIEW_SPECS = {
+        side:        { offset: new THREE.Vector3(0.0, 1.0, 6.0) },
+        endcap:      { offset: new THREE.Vector3(5.0, 1.0, 0.0) },
+        barrel:      { offset: new THREE.Vector3(0.5, 0.2, 0.8) },
+        ecalCrystal: { offset: new THREE.Vector3(2.5, 1.5, 2.5) },
+        default:     { offset: new THREE.Vector3(3.0, 2.0, 4.0) }
+    };
+
+    const CAMERA_ANIMATION_MS = 1000;
+
+    /** Target size (scene units) for the normalised ECAL crystal group. */
+    const ECAL_NORM_SIZE = 200;
+
+    function createFallbackCMSGeometry(group) {
+        const addCyl = (r, h, mat, subsystem) => {
+            const mesh = new THREE.Mesh(
+                new THREE.CylinderGeometry(r, r, h, 64, 1, true), mat
+            );
+            mesh.userData.subsystem = subsystem;
+            group.add(mesh);
+            return mesh;
+        };
+        const mat = new THREE.MeshBasicMaterial({
+            color: 0x334466, wireframe: true, opacity: 0.3, transparent: true
+        });
+        addCyl(129, 580, mat, 'non-ecal');
+        const ecalMat = new THREE.MeshBasicMaterial({
+            color: 0x1a4a6e, wireframe: true, opacity: 0.4, transparent: true
+        });
+        addCyl(175, 700, ecalMat, 'ecal');
+        const hcalMat = new THREE.MeshBasicMaterial({
+            color: 0x2d4a2d, wireframe: true, opacity: 0.3, transparent: true
+        });
+        addCyl(295, 900, hcalMat, 'non-ecal');
+        addCyl(800, 1200, new THREE.MeshBasicMaterial({
+            color: 0x3d1a4a, wireframe: true, opacity: 0.2, transparent: true
+        }), 'non-ecal');
+        console.log('✓ Fallback CMS procedural geometry loaded');
+    }
+
+    // ─── Sound system (Web Audio API) ─────────────────────────────────────
+    let audioCtx = null;
+    let soundEnabled = true;
+
+    function getAudioContext() {
+        if (!audioCtx) {
+            audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        }
+        return audioCtx;
+    }
+
+    function playElectronSound(ctx, now) {
+        const oscillator = ctx.createOscillator();
+        const gainNode = ctx.createGain();
+        oscillator.connect(gainNode);
+        gainNode.connect(ctx.destination);
+        oscillator.type = 'sine';
+        oscillator.frequency.setValueAtTime(1800, now);
+        oscillator.frequency.exponentialRampToValueAtTime(300, now + 0.8);
+        gainNode.gain.setValueAtTime(0, now);
+        gainNode.gain.linearRampToValueAtTime(0.15, now + 0.05);
+        gainNode.gain.exponentialRampToValueAtTime(0.001, now + 0.9);
+        oscillator.start(now);
+        oscillator.stop(now + 0.9);
+
+        const bufferSize = ctx.sampleRate * 0.5;
+        const buffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
+        const data = buffer.getChannelData(0);
+        for (let i = 0; i < bufferSize; i++) data[i] = (Math.random() * 2 - 1) * 0.3;
+        const noise = ctx.createBufferSource();
+        noise.buffer = buffer;
+        const noiseGain = ctx.createGain();
+        const noiseFilter = ctx.createBiquadFilter();
+        noiseFilter.type = 'bandpass';
+        noiseFilter.frequency.value = 2000;
+        noiseFilter.Q.value = 0.5;
+        noise.connect(noiseFilter);
+        noiseFilter.connect(noiseGain);
+        noiseGain.connect(ctx.destination);
+        noiseGain.gain.setValueAtTime(0, now);
+        noiseGain.gain.linearRampToValueAtTime(0.08, now + 0.1);
+        noiseGain.gain.exponentialRampToValueAtTime(0.001, now + 0.6);
+        noise.start(now);
+        noise.stop(now + 0.7);
+    }
+
+    function playPhotonSound(ctx, now) {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(2400, now);
+        osc.frequency.exponentialRampToValueAtTime(1200, now + 0.4);
+        gain.gain.setValueAtTime(0.2, now);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.5);
+        osc.start(now);
+        osc.stop(now + 0.5);
+    }
+
+    function playMuonSound(ctx, now) {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.type = 'sawtooth';
+        osc.frequency.setValueAtTime(80, now);
+        osc.frequency.linearRampToValueAtTime(40, now + 0.6);
+        gain.gain.setValueAtTime(0, now);
+        gain.gain.linearRampToValueAtTime(0.2, now + 0.1);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.8);
+        osc.start(now);
+        osc.stop(now + 0.9);
+    }
+
+    function playHadronSound(ctx, now) {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        const filter = ctx.createBiquadFilter();
+        filter.type = 'lowpass';
+        filter.frequency.value = 400;
+        osc.connect(filter);
+        filter.connect(gain);
+        gain.connect(ctx.destination);
+        osc.type = 'square';
+        osc.frequency.setValueAtTime(150, now);
+        osc.frequency.exponentialRampToValueAtTime(60, now + 0.5);
+        gain.gain.setValueAtTime(0, now);
+        gain.gain.linearRampToValueAtTime(0.18, now + 0.05);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.7);
+        osc.start(now);
+        osc.stop(now + 0.8);
+    }
+
+    function scheduleECALHitSound(ctx, triggerTime) {
+        const numPops = 4 + Math.floor(Math.random() * 4);
+        for (let i = 0; i < numPops; i++) {
+            const t = triggerTime + i * 0.04 + Math.random() * 0.03;
+            const bufSize = Math.floor(ctx.sampleRate * 0.04);
+            const buf = ctx.createBuffer(1, bufSize, ctx.sampleRate);
+            const data = buf.getChannelData(0);
+            for (let j = 0; j < bufSize; j++) {
+                data[j] = (Math.random() * 2 - 1) * Math.exp(-j / (bufSize * 0.3));
+            }
+            const src = ctx.createBufferSource();
+            src.buffer = buf;
+            const gain = ctx.createGain();
+            gain.gain.value = 0.06 + Math.random() * 0.06;
+            const filter = ctx.createBiquadFilter();
+            filter.type = 'highpass';
+            filter.frequency.value = 1000 + Math.random() * 2000;
+            src.connect(filter);
+            filter.connect(gain);
+            gain.connect(ctx.destination);
+            src.start(t);
+        }
+    }
+
+    function playParticleSound(particleType) {
+        if (!soundEnabled) return;
+        try {
+            const ctx = getAudioContext();
+            if (ctx.state === 'suspended') ctx.resume();
+            const now = ctx.currentTime;
+            if (particleType === 'electron' || particleType === 'positron') {
+                playElectronSound(ctx, now);
+            } else if (particleType === 'photon') {
+                playPhotonSound(ctx, now);
+            } else if (particleType === 'muon') {
+                playMuonSound(ctx, now);
+            } else {
+                playHadronSound(ctx, now);
+            }
+            scheduleECALHitSound(ctx, now + 1.0);
+        } catch (e) {
+            console.warn('Audio playback failed:', e);
+        }
+    }
+
+    function toggleSound() {
+        soundEnabled = !soundEnabled;
+        const btn = document.getElementById('soundToggle');
+        if (btn) btn.textContent = soundEnabled ? '🔊' : '🔇';
+        if (audioCtx && !soundEnabled) audioCtx.suspend();
+        if (audioCtx && soundEnabled) audioCtx.resume();
+    }
+
+    // ─── Pile-up toggle ──────────────────────────────────────────────────
+    let pileupActive = false;
+
+    async function togglePileup() {
+        pileupActive = !pileupActive;
+        const btn = document.getElementById('btn-pileup');
+        if (pileupActive) {
+            btn.style.background = '#f39c12';
+            btn.style.color = '#000';
+            btn.textContent = 'Pile-up ⟨μ⟩=6';
+            // Show cyan overlay on currently displayed event
+            if (window.app && window.app.pileupGroup) {
+                while (window.app.pileupGroup.children.length) {
+                    const c = window.app.pileupGroup.children[0];
+                    window.app.pileupGroup.remove(c);
+                    window.app.disposeObject3D && window.app.disposeObject3D(c);
+                }
+                const ev = window.app.eventCache[window.app.currentEventIndex];
+                if (ev) window.app.renderPileupOverlay(ev);
+            }
+            await fetchPileupCompare();
+        } else {
+            btn.style.background = '';
+            btn.style.color = '';
+            btn.textContent = 'Pile-up OFF';
+            // Remove cyan overlay
+            if (window.app && window.app.pileupGroup) {
+                while (window.app.pileupGroup.children.length) {
+                    const c = window.app.pileupGroup.children[0];
+                    window.app.pileupGroup.remove(c);
+                    window.app.disposeObject3D && window.app.disposeObject3D(c);
+                }
+            }
+            hidePileupPanel();
+        }
+    }
+
+    async function fetchPileupCompare() {
+        try {
+            const seed = (window.app && window.app.currentEventIndex) || 0;
+            const resp = await fetch(`/api/pileup/compare?mu=6&seed=${seed}`);
+            const data = await resp.json();
+            if (data.success) showPileupPanel(data);
+        } catch(e) {
+            console.warn('Pile-up compare failed:', e);
+        }
+    }
+
+    function showPileupPanel(data) {
+        document.getElementById('pileup-panel').style.display = 'block';
+
+        const c = data.clean;
+        const p = data.pileup;
+
+        const html = `
+          <div style="font-family:monospace; font-size:11px; color:#aaa; padding:8px">
+            <div style="color:#0f0; margin-bottom:6px">
+              E_true = ${data.E_true_gev} GeV &nbsp;|&nbsp; η = ${data.eta}
+            </div>
+            <table style="width:100%; border-collapse:collapse">
+              <tr style="color:#888">
+                <th style="text-align:left">Model</th>
+                <th>Clean</th>
+                <th>Pile-up</th>
+                <th style="color:#f39c12">Δ err</th>
+              </tr>
+              <tr>
+                <td style="color:#00bcd4">PINN</td>
+                <td style="color:#aaa">${c.PINN_err_pct}%</td>
+                <td style="color:#aaa">${p.PINN_err_pct}%</td>
+                <td style="color:${data.delta_PINN_err_pct > data.delta_Vanilla_err_pct ? '#f44' : '#4f4'}">
+                  +${data.delta_PINN_err_pct}pp
+                </td>
+              </tr>
+              <tr>
+                <td style="color:#f44336">Vanilla NN</td>
+                <td style="color:#aaa">${c.Vanilla_err_pct}%</td>
+                <td style="color:#aaa">${p.Vanilla_err_pct}%</td>
+                <td style="color:#f44">+${data.delta_Vanilla_err_pct}pp</td>
+              </tr>
+            </table>
+            <div style="margin-top:8px; color:#f39c12; font-size:10px">
+              ${data.note}
+            </div>
+          </div>
+        `;
+        document.getElementById('pileup-content').innerHTML = html;
+    }
+
+    function hidePileupPanel() {
+        document.getElementById('pileup-panel').style.display = 'none';
+    }
+
+    // ─── Ablation study modal ─────────────────────────────────────────────
+    let ablationChart = null;
+    let ablationResolutionChart = null;
+    let ablationDataCache = null;
+
+    function formatMaeWithCv(mae, std) {
+        if (std != null && std > 0) {
+            return `${mae.toFixed(3)} ± ${std.toFixed(3)} GeV`;
+        }
+        return `${mae.toFixed(3)} GeV`;
+    }
+
+    function closeAblationModal() {
+        document.getElementById('ablationModal').classList.remove('open');
+    }
+
+    function renderAblationTable(presentation) {
+        const tbody = document.getElementById('ablationTableBody');
+        if (!presentation || !presentation.comparison_table || !presentation.comparison_table.length) {
+            tbody.innerHTML = '<tr><td colspan="5" style="color:#888">No comparison data</td></tr>';
+            return;
+        }
+        tbody.innerHTML = presentation.comparison_table.map(row => {
+            const cls = row.model === 'GH-PINN' ? 'col-pinn' : 'col-nn';
+            const delta = row.MAE_change_pct;
+            const deltaColor = delta < 0 ? 'col-good' : '#f39c12';
+            const deltaSign = delta > 0 ? '+' : '';
+            const shapeMaeStr = formatMaeWithCv(
+                row.shape_only_MAE_GeV,
+                row.shape_only_MAE_std_GeV
+            );
+            return `<tr>
+                <td class="${cls}">${row.model}</td>
+                <td>${row.baseline_MAE_GeV.toFixed(3)} GeV</td>
+                <td class="${cls}">${shapeMaeStr}</td>
+                <td>${row.shape_only_R2 != null ? row.shape_only_R2.toFixed(4) : '—'}</td>
+                <td class="${deltaColor}">${deltaSign}${delta.toFixed(1)}%</td>
+            </tr>`;
+        }).join('');
+    }
+
+    function renderAblationLossChart(history) {
+        const canvas = document.getElementById('chart-ablation-loss');
+        if (!canvas || typeof Chart === 'undefined') return;
+
+        if (ablationChart) {
+            ablationChart.destroy();
+            ablationChart = null;
+        }
+
+        const vanilla = history && history['VanillaNN_shape_only'];
+        const pinn = history && history['GH-PINN_shape_only'];
+        if (!vanilla || !pinn) {
+            return;
+        }
+
+        const maxLen = Math.max(vanilla.epochs.length, pinn.epochs.length);
+        const labels = vanilla.epochs.length >= maxLen
+            ? vanilla.epochs
+            : pinn.epochs;
+
+        const chartDefaults = window.app && window.app.chartDefaults
+            ? window.app.chartDefaults()
+            : {
+                responsive: true,
+                maintainAspectRatio: false,
+                plugins: { legend: { labels: { color: '#8a9bb8', font: { size: 10 } } } },
+                scales: {
+                    x: { ticks: { color: '#6b7a99' }, grid: { color: 'rgba(255,255,255,0.06)' } },
+                    y: { ticks: { color: '#6b7a99' }, grid: { color: 'rgba(255,255,255,0.06)' } }
+                }
+            };
+
+        const lam = history['GH-PINN_shape_only_lambda'];
+        const pinnLabel = lam != null
+            ? `PINN (Shape-Only, λ=${lam})`
+            : 'PINN (Shape-Only)';
+
+        ablationChart = new Chart(canvas.getContext('2d'), {
+            type: 'line',
+            data: {
+                labels: labels,
+                datasets: [
+                    {
+                        label: 'Vanilla (Shape-Only)',
+                        data: vanilla.val_loss,
+                        borderColor: '#ff6b35',
+                        backgroundColor: 'rgba(255, 107, 53, 0.08)',
+                        borderWidth: 2,
+                        pointRadius: 0,
+                        tension: 0.15
+                    },
+                    {
+                        label: pinnLabel,
+                        data: pinn.val_loss,
+                        borderColor: '#00d4ff',
+                        backgroundColor: 'rgba(0, 212, 255, 0.08)',
+                        borderWidth: 2,
+                        pointRadius: 0,
+                        tension: 0.15
+                    }
+                ]
+            },
+            options: {
+                ...chartDefaults,
+                plugins: {
+                    ...chartDefaults.plugins,
+                    legend: { display: true, position: 'top' }
+                },
+                scales: {
+                    x: {
+                        title: { display: true, text: 'Epoch', color: '#6b7a99' },
+                        ...chartDefaults.scales.x
+                    },
+                    y: {
+                        type: 'logarithmic',
+                        title: { display: true, text: 'Validation MSE (log)', color: '#6b7a99' },
+                        ...chartDefaults.scales.y,
+                        min: 1e-6
+                    }
+                }
+            }
+        });
+    }
+
+    function renderAblationResolutionChart(resolutionCurve) {
+        const canvas = document.getElementById('chart-ablation-resolution');
+        if (!canvas || typeof Chart === 'undefined' || !resolutionCurve) return;
+
+        if (ablationResolutionChart) {
+            ablationResolutionChart.destroy();
+            ablationResolutionChart = null;
+        }
+
+        const measured = resolutionCurve.Measured;
+        const vanilla = resolutionCurve.VanillaNN;
+        const pinn = resolutionCurve['GH-PINN'];
+        if (!measured || !vanilla || !pinn) return;
+
+        const labels = measured.labels || measured.bin_centers_GeV?.map(c => `${c} GeV`) || [];
+
+        const chartDefaults = window.app && window.app.chartDefaults
+            ? window.app.chartDefaults()
+            : {
+                responsive: true,
+                maintainAspectRatio: false,
+                plugins: { legend: { labels: { color: '#8a9bb8', font: { size: 10 } } } },
+                scales: {
+                    x: { ticks: { color: '#6b7a99' }, grid: { color: 'rgba(255,255,255,0.06)' } },
+                    y: { ticks: { color: '#6b7a99' }, grid: { color: 'rgba(255,255,255,0.06)' } }
+                }
+            };
+
+        const toNullable = (arr) => (arr || []).map(v => (v == null ? null : v));
+
+        ablationResolutionChart = new Chart(canvas.getContext('2d'), {
+            type: 'line',
+            data: {
+                labels,
+                datasets: [
+                    {
+                        label: 'Measured (Raw)',
+                        data: toNullable(measured.sigma_over_E),
+                        borderColor: '#f39c12',
+                        backgroundColor: 'rgba(243, 156, 18, 0.08)',
+                        borderDash: [6, 4],
+                        borderWidth: 2,
+                        pointRadius: 3,
+                        tension: 0.2,
+                        spanGaps: false
+                    },
+                    {
+                        label: 'VanillaNN',
+                        data: toNullable(vanilla.sigma_over_E),
+                        borderColor: '#ff6b35',
+                        backgroundColor: 'rgba(255, 107, 53, 0.08)',
+                        borderWidth: 2,
+                        pointRadius: 3,
+                        tension: 0.2,
+                        spanGaps: false
+                    },
+                    {
+                        label: 'PINN',
+                        data: toNullable(pinn.sigma_over_E),
+                        borderColor: '#00d4ff',
+                        backgroundColor: 'rgba(0, 212, 255, 0.08)',
+                        borderWidth: 2,
+                        pointRadius: 3,
+                        tension: 0.2,
+                        spanGaps: false
+                    }
+                ]
+            },
+            options: {
+                ...chartDefaults,
+                plugins: {
+                    ...chartDefaults.plugins,
+                    legend: { display: true, position: 'top' }
+                },
+                scales: {
+                    x: {
+                        title: { display: true, text: 'True Energy (bin centre)', color: '#6b7a99' },
+                        ...chartDefaults.scales.x
+                    },
+                    y: {
+                        title: { display: true, text: 'σ_E / E (resolution)', color: '#6b7a99' },
+                        ...chartDefaults.scales.y,
+                        beginAtZero: true
+                    }
+                }
+            }
+        });
+    }
+
+    function populateAblationModal(ablation, presentation) {
+        document.getElementById('ablationTestN').textContent =
+            presentation.test_size || ablation.test_size || '—';
+        document.getElementById('ablationHeadline').textContent =
+            presentation.headline || presentation.narrative || 'Ablation study results';
+        renderAblationTable(presentation);
+        renderAblationLossChart(ablation.training_history);
+        renderAblationResolutionChart(
+            presentation.resolution_curve || ablation.resolution_curve
+        );
+    }
+
+    async function openAblationModal() {
+        const modal = document.getElementById('ablationModal');
+        modal.classList.add('open');
+        document.getElementById('ablationHeadline').textContent = 'Loading ablation results…';
+
+        try {
+            if (!ablationDataCache) {
+                const resp = await fetch('/api/ablation?t=' + Date.now());
+                const json = await resp.json();
+                if (!json.success) throw new Error(json.error || 'API error');
+                ablationDataCache = json;
+            }
+            populateAblationModal(ablationDataCache.data, ablationDataCache.presentation_summary);
+        } catch (e) {
+            console.error('Ablation load failed:', e);
+            document.getElementById('ablationHeadline').textContent =
+                'Failed to load ablation data — run reconstruction_metrics ablation first.';
+            document.getElementById('ablationTableBody').innerHTML =
+                '<tr><td colspan="5" style="color:#f44">Error loading data</td></tr>';
+        }
+    }
+
+    document.addEventListener('DOMContentLoaded', () => {
+        document.getElementById('btnAblationStudy')?.addEventListener('click', openAblationModal);
+        document.getElementById('ablationModalClose')?.addEventListener('click', closeAblationModal);
+        document.getElementById('ablationModal')?.addEventListener('click', (e) => {
+            if (e.target.id === 'ablationModal') closeAblationModal();
+        });
+    });
+
+    // ─── Main application ────────────────────────────────────────────────
+    const app = {
+        scene: null,
+        camera: null,
+        renderer: null,
+        controls: null,
+        detectorGroup: null,
+        trackGroup: null,
+        depositGroup: null,
+        pileupGroup: null,
+        animationGroup: null,
+        events: [],
+        eventSummaries: [],
+        eventCache: {},
+        reconstructionMetrics: null,
+        currentEventIndex: 0,
+        isPlaying: false,
+        playInterval: null,
+        charts: {},
+        raycaster: new THREE.Raycaster(),
+        mouse: new THREE.Vector2(),
+        hoverables: [],
+        ecalCrystalMeshes: [],
+        ecalDetectorMeshes: [],
+        hoveredCrystal: null,
+        selectedCrystal: null,
+        particleAnimationId: null,
+        animatedParticle: null,
+        animatedTrackLine: null,
+        gridHelper: null,
+        ecalOnlyMode: false,
+        cameraAnimId: null,
+        cameraTweens: [],
+        cameraViewPresets: null,
+        fullCameraFar: 50000,
+        ecalCameraFar: 500,
+
+        async init() {
+            if (this._initialising) return;   // prevent double-init on hot-reload
+            this._initialising = true;
+            const loading = document.getElementById('loading');
+            loading.textContent = 'Loading reconstruction metrics and visualization events…';
+            try {
+                await this.loadPipelineData();
+            } catch (err) {
+                console.error('Pipeline load failed:', err);
+                loading.textContent = 'Failed to load event data — see console';
+                this._initialising = false;
+                return;
+            }
+            this.setupThreeJS();
+            if (!this.renderer) { this._initialising = false; return; } // WebGL unavailable
+            this.loadDetectorGeometry();
+            this.initCharts();
+            await this.displayEvent(0, false);
+            this.setupInteractions();
+            loading.classList.add('hidden');
+            this._initialising = false;
+        },
+
+        async loadPipelineData() {
+            const [metricsRes, eventsRes] = await Promise.all([
+                fetch('/api/metrics?t=' + new Date().getTime()),
+                fetch('/api/events')
+            ]);
+            if (!metricsRes.ok || !eventsRes.ok) {
+                throw new Error('API request failed');
+            }
+            const metricsJson = await metricsRes.json();
+            const eventsJson = await eventsRes.json();
+            if (!metricsJson.success || !eventsJson.success) {
+                throw new Error(metricsJson.error || eventsJson.error || 'API error');
+            }
+
+            this.reconstructionMetrics = metricsJson.data;
+            this.eventSummaries = eventsJson.events || [];
+            const count = eventsJson.count || this.eventSummaries.length;
+            this.events = this.eventSummaries.map((s, i) => mapSummaryToLightEvent(s, i));
+            this.eventCache = {};
+            this.updateMetricsUI(this.reconstructionMetrics);
+            this.updatePlaybackUI(count);
+        },
+
+        updateMetricsUI(metrics) {
+            if (!metrics || !metrics.models) return;
+            const pinn = metrics.models['GH-PINN'];
+            const nn = metrics.models['VanillaNN'];
+            const maePinn = document.getElementById('maePinn');
+            const maeNn = document.getElementById('maeNn');
+            const note = document.getElementById('metricsNote');
+            if (maePinn) {
+                maePinn.textContent = `PINN MAE: ${pinn.MAE.toFixed(3)} GeV (test N=${metrics.test_size})`;
+            }
+            if (maeNn) {
+                maeNn.textContent = `Vanilla NN MAE: ${nn.MAE.toFixed(3)} GeV`;
+            }
+            if (note) {
+                const trainPct = Math.round((metrics.train_fraction || 0.8) * 100);
+                const testPct = 100 - trainPct;
+                note.textContent = `Held-out test metrics (${trainPct}/${testPct} split): PINN R²=${pinn.R2.toFixed(3)}, Vanilla NN R²=${nn.R2.toFixed(3)} · evaluated on ${metrics.evaluated_on || 'test_set_only'}`;
+            }
+        },
+
+        updatePlaybackUI(count) {
+            const slider = document.getElementById('eventSlider');
+            const badge = document.getElementById('eventCountBadge');
+            const maxIdx = Math.max(0, count - 1);
+            if (slider) slider.max = String(maxIdx);
+            if (badge) badge.textContent = `${count} simulated events`;
+            if (count === 0) {
+                document.getElementById('eventCounter').textContent = '0 / 0';
+            }
+        },
+
+        get OrbitControlsClass() {
+            return typeof OrbitControls !== 'undefined' ? OrbitControls : THREE.OrbitControls;
+        },
+
+        get GLTFLoaderClass() {
+            return THREE.GLTFLoader || (typeof GLTFLoader !== 'undefined' ? GLTFLoader : null);
+        },
+
+        setupThreeJS() {
+            const canvas = document.getElementById('canvas');
+            const wrap = canvas.parentElement;
+            const w = wrap.clientWidth || 800;
+            const h = wrap.clientHeight || 500;
+
+            // Dispose any previously created renderer to free the WebGL context
+            // (protects against hot-reload / multiple init() calls hitting the
+            //  browser's ~16-context-per-page limit)
+            if (this.renderer) {
+                this.renderer.dispose();
+                this.renderer.forceContextLoss();
+                this.renderer = null;
+            }
+
+            this.scene = new THREE.Scene();
+            this.scene.background = new THREE.Color(0x0a0e1a);
+
+            this.camera = new THREE.PerspectiveCamera(45, w / h, 0.01, this.fullCameraFar);
+            // Placeholder — fitCameraToObject() will set the real position once GLTF loads.
+            this.camera.position.set(200, 150, 350);
+
+            // Try with logarithmicDepthBuffer first (better z-fighting at large
+            // depth ranges); fall back to a plain context if the EXT_frag_depth
+            // extension is unavailable (causes context creation to fail on some
+            // GPUs / headless environments).
+            let renderer = null;
+            try {
+                renderer = new THREE.WebGLRenderer({
+                    canvas,
+                    antialias: true,
+                    logarithmicDepthBuffer: true,
+                    powerPreference: 'high-performance',
+                    failIfMajorPerformanceCaveat: false,
+                });
+            } catch (_e1) {
+                console.warn('THREE: logarithmicDepthBuffer failed, retrying without it:', _e1);
+                try {
+                    renderer = new THREE.WebGLRenderer({
+                        canvas,
+                        antialias: false,
+                        logarithmicDepthBuffer: false,
+                        powerPreference: 'default',
+                        failIfMajorPerformanceCaveat: false,
+                    });
+                } catch (_e2) {
+                    console.error('THREE: WebGL context creation failed entirely:', _e2);
+                    wrap.innerHTML = '<div style="color:#f44;padding:20px;font-family:monospace">'
+                        + 'WebGL unavailable in this browser/GPU.<br>'
+                        + 'Try: chrome://flags → Override software rendering list → Enable.</div>';
+                    return;
+                }
+            }
+            this.renderer = renderer;
+            this.renderer.setSize(w, h);
+            this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+
+            const ambient = new THREE.AmbientLight(0xffffff, 0.65);
+            this.scene.add(ambient);
+            const dir = new THREE.DirectionalLight(0xffffff, 0.85);
+            dir.position.set(500, 1000, 800);
+            this.scene.add(dir);
+            const fill = new THREE.DirectionalLight(0x88aaff, 0.35);
+            fill.position.set(-600, 200, -400);
+            this.scene.add(fill);
+
+            const OC = this.OrbitControlsClass;
+            this.controls = new OC(this.camera, canvas);
+            this.controls.enableDamping  = true;
+            this.controls.dampingFactor  = 0.06;
+            this.controls.target.set(0, 0, 0);
+            this.controls.minDistance    = 20;      // never clip inside crystals
+            this.controls.maxDistance    = 2000;    // don't fly into empty space
+            this.controls.zoomSpeed      = 1.5;
+            this.controls.panSpeed       = 0.8;
+            // Cinematic slow auto-rotation — pauses automatically during drag
+            this.controls.autoRotate      = true;
+            this.controls.autoRotateSpeed = 1.5;
+
+            this.detectorGroup = new THREE.Group();
+            this.trackGroup = new THREE.Group();
+            this.depositGroup = new THREE.Group();
+            this.pileupGroup  = new THREE.Group();   // cyan pile-up overlay
+            this.animationGroup = new THREE.Group();
+            this.animationGroup.frustumCulled = false;
+            this.scene.add(this.detectorGroup);
+            this.scene.add(this.trackGroup);
+            this.scene.add(this.depositGroup);
+            this.scene.add(this.pileupGroup);
+            this.scene.add(this.animationGroup);
+
+            this.gridHelper = new THREE.GridHelper(3000, 30, 0x1a2238, 0x0d1220);
+            this.scene.add(this.gridHelper);
+
+            window.addEventListener('resize', () => this.onResize());
+            this.onResize();
+        },
+
+        loadDetectorGeometry() {
+            const Loader = this.GLTFLoaderClass;
+            if (!Loader) {
+                console.warn('GLTFLoader unavailable — using fallback');
+                createFallbackCMSGeometry(this.detectorGroup);
+                this.registerEcalDetectorMeshes(this.detectorGroup);
+                this.setFallbackCamera();
+                return;
+            }
+
+            const loader = new Loader();
+            loader.load(
+                '/api/gltf/cms_160518_01.gltf',
+                (gltf) => {
+                    const model = gltf.scene;
+                    model.rotation.x = -Math.PI / 2;
+                    model.scale.setScalar(0.01);
+                    model.traverse((node) => {
+                        if (node.isMesh) {
+                            node.userData.subsystem = classifySubsystem(node.name);
+                            const isEcal = node.userData.subsystem === 'ecal';
+                            node.material = new THREE.MeshStandardMaterial({
+                                color: isEcal ? 0x1a6a8a : 0x3a5a7a,
+                                emissive: isEcal ? 0x0a3040 : 0x000000,
+                                emissiveIntensity: isEcal ? 0.08 : 0,
+                                metalness: 0.4,
+                                roughness: 0.6,
+                                transparent: true,
+                                opacity: 0.35,
+                                side: THREE.DoubleSide
+                            });
+                        }
+                    });
+                    this.detectorGroup.add(model);
+                    this.registerEcalDetectorMeshes(model);
+                    // If crystals are already on screen keep them; otherwise frame detector.
+                    if (!(this.ecalCrystalMeshes && this.ecalCrystalMeshes.length > 0)) {
+                        this.fitCameraToObject(model);
+                    }
+                },
+                (progress) => {
+                    if (progress.total) {
+                        console.log('Loading:', (progress.loaded / progress.total * 100).toFixed(0) + '%');
+                    }
+                },
+                (err) => {
+                    console.error('GLTF load failed:', err);
+                    createFallbackCMSGeometry(this.detectorGroup);
+                    this.registerEcalDetectorMeshes(this.detectorGroup);
+                    this.setFallbackCamera();
+                }
+            );
+        },
+
+        registerEcalDetectorMeshes(root) {
+            this.ecalDetectorMeshes = [];
+            root.traverse((node) => {
+                if (!node.isMesh) return;
+                const isEcal = node.userData.subsystem === 'ecal'
+                    || node.userData.isEcalDetector
+                    || classifySubsystem(node.name) === 'ecal';
+                if (!isEcal || !node.material) return;
+                node.userData.isEcalDetector = true;
+                if (!node.userData._origMaterial) {
+                    node.userData._origMaterial = {
+                        color: node.material.color.getHex(),
+                        emissive: node.material.emissive
+                            ? node.material.emissive.getHex() : 0x000000,
+                        emissiveIntensity: node.material.emissiveIntensity || 0,
+                        opacity: node.material.opacity
+                    };
+                }
+                this.ecalDetectorMeshes.push(node);
+            });
+        },
+
+        fitCameraToObject(object) {
+            const box = new THREE.Box3().setFromObject(object);
+            const center = box.getCenter(new THREE.Vector3());
+            const size = box.getSize(new THREE.Vector3());
+            const maxDim = Math.max(size.x, size.y, size.z);
+
+            if (!maxDim || !isFinite(maxDim)) {
+                console.warn('Invalid bounding box — using default camera');
+                this.camera.position.set(120, 90, 220);
+                this.camera.lookAt(0, 0, 0);
+                this.controls.target.set(0, 0, 0);
+                window.detectorCenter = new THREE.Vector3(0, 0, 0);
+                window.detectorSize = ECAL_NORM_SIZE;
+                this.refreshCameraViewPresets();
+                this.controls.update();
+                return;
+            }
+
+            const fov = this.camera.fov * (Math.PI / 180);
+            // 0.45 keeps the camera close enough to fill the screen with the ECAL barrel
+            const cameraDistance = (maxDim / 2) / Math.tan(fov / 2) * 0.45;
+
+            this.camera.position.set(
+                center.x + cameraDistance * 0.6,
+                center.y + cameraDistance * 0.4,
+                center.z + cameraDistance * 0.8
+            );
+            this.camera.lookAt(center);
+            this.controls.target.copy(center);
+            if (!this.ecalOnlyMode) {
+                this.controls.minDistance = 0.1;
+                this.controls.maxDistance = 20000;
+                this.camera.far = this.fullCameraFar;
+                this.camera.near = 0.01;
+                this.camera.updateProjectionMatrix();
+            }
+            this.controls.update();
+
+            window.detectorCenter = center.clone();
+            window.detectorSize = maxDim;
+            this.refreshCameraViewPresets();
+            console.log('Detector fitted. size:', maxDim, 'cameraDistance:', cameraDistance);
+        },
+
+        // Frames the CMS detector MUCH closer than fitCameraToObject — shows
+        // the ECAL barrel filling ~80% of the screen right from the start.
+        fitCameraCloseToDetector(object) {
+            const box    = new THREE.Box3().setFromObject(object);
+            const center = box.getCenter(new THREE.Vector3());
+            const size   = box.getSize(new THREE.Vector3());
+            const maxDim = Math.max(size.x, size.y, size.z);
+
+            if (!maxDim || !isFinite(maxDim)) {
+                this.camera.position.set(120, 90, 220);
+                this.camera.lookAt(0, 0, 0);
+                this.controls.update();
+                return;
+            }
+
+            window.detectorCenter = center.clone();
+            window.detectorSize   = maxDim;
+            this.refreshCameraViewPresets();
+
+            const fov  = this.camera.fov * (Math.PI / 180);
+            // 0.35 multiplier → camera sits ~3× closer than the old full-detector fit
+            const dist = (maxDim / 2) / Math.tan(fov / 2) * 0.35;
+
+            // Slightly elevated 3/4 angle — barrel face fills the viewport
+            this.camera.position.set(
+                center.x + dist * 0.55,
+                center.y + dist * 0.35,
+                center.z + dist * 0.75
+            );
+            this.camera.lookAt(center);
+            this.controls.target.copy(center);
+            this.camera.near = 0.01;
+            this.camera.far  = this.fullCameraFar;
+            this.camera.updateProjectionMatrix();
+            this.controls.update();
+        },
+
+        setFallbackCamera() {
+            window.detectorCenter = new THREE.Vector3(0, 0, 0);
+            // Use ECAL_NORM_SIZE so view presets stay proportional to the crystal group
+            window.detectorSize = ECAL_NORM_SIZE;
+            this.camera.position.set(120, 90, 220);
+            this.camera.lookAt(0, 0, 0);
+            this.controls.target.set(0, 0, 0);
+            this.controls.update();
+            const box = new THREE.Box3().setFromObject(this.detectorGroup);
+            if (!box.isEmpty()) {
+                this.fitCameraToObject(this.detectorGroup);
+            } else {
+                this.refreshCameraViewPresets();
+            }
+        },
+
+        getDetectorFrame() {
+            const center = window.detectorCenter
+                ? window.detectorCenter.clone()
+                : new THREE.Vector3(0, 0, 0);
+            const size = window.detectorSize || 800;
+            const fov = this.camera.fov * (Math.PI / 180);
+            const dist = Math.max((size / 2) / Math.tan(fov / 2) * 1.4, size * 1.2, 8);
+            return { center, size, dist };
+        },
+
+        refreshCameraViewPresets() {
+            let center = new THREE.Vector3(0, 0, 0);
+            const depBbox = new THREE.Box3().setFromObject(this.depositGroup);
+            if (!depBbox.isEmpty()) {
+                center = depBbox.getCenter(new THREE.Vector3());
+            } else if (this.detectorGroup) {
+                const detBbox = new THREE.Box3().setFromObject(this.detectorGroup);
+                if (!detBbox.isEmpty()) center = detBbox.getCenter(new THREE.Vector3());
+            }
+            this.cameraViewPresets = {};
+            Object.keys(CAMERA_VIEW_SPECS).forEach((key) => {
+                const spec = CAMERA_VIEW_SPECS[key];
+                this.cameraViewPresets[key] = {
+                    position: center.clone().add(spec.offset),
+                    lookAt: center.clone()
+                };
+            });
+        },
+
+        getCameraPreset(viewKey) {
+            if (!this.cameraViewPresets) {
+                this.refreshCameraViewPresets();
+            }
+            return this.cameraViewPresets[viewKey] || this.cameraViewPresets.default;
+        },
+
+        stopCameraTweens() {
+            if (this.cameraAnimId) {
+                cancelAnimationFrame(this.cameraAnimId);
+                this.cameraAnimId = null;
+            }
+            if (this.cameraTweens && this.cameraTweens.length) {
+                this.cameraTweens.forEach((tw) => tw.stop());
+                this.cameraTweens = [];
+            }
+        },
+
+        animateCameraTo(lookAt, position, duration = CAMERA_ANIMATION_MS) {
+            if (!this.camera || !this.controls) return;
+            this.stopCameraTweens();
+
+            const startPos = this.camera.position.clone();
+            const startTarget = this.controls.target.clone();
+            const state = {
+                px: startPos.x, py: startPos.y, pz: startPos.z,
+                tx: startTarget.x, ty: startTarget.y, tz: startTarget.z
+            };
+
+            const tween = new TWEEN.Tween(state)
+                .to({
+                    px: position.x, py: position.y, pz: position.z,
+                    tx: lookAt.x, ty: lookAt.y, tz: lookAt.z
+                }, duration)
+                .easing(TWEEN.Easing.Cubic.InOut)
+                .onUpdate(() => {
+                    this.camera.position.set(state.px, state.py, state.pz);
+                    this.controls.target.set(state.tx, state.ty, state.tz);
+                    this.controls.update();
+                })
+                .onComplete(() => {
+                    this.cameraTweens = this.cameraTweens.filter((t) => t !== tween);
+                })
+                .start();
+
+            this.cameraTweens.push(tween);
+        },
+
+        fitCamera(animated = false) {
+            if (animated) {
+                this.setCameraView('default');
+            } else {
+                this.applyCameraClippingForMode();
+                let center = new THREE.Vector3(0, 0, 0);
+                const bbox = new THREE.Box3().setFromObject(this.depositGroup);
+                if (!bbox.isEmpty()) {
+                    center = bbox.getCenter(new THREE.Vector3());
+                } else if (this.detectorGroup) {
+                    const detBbox = new THREE.Box3().setFromObject(this.detectorGroup);
+                    if (!detBbox.isEmpty()) center = detBbox.getCenter(new THREE.Vector3());
+                }
+                const targetPos = center.clone().add(CAMERA_VIEW_SPECS.default.offset);
+                this.controls.target.copy(center);
+                this.camera.position.copy(targetPos);
+                this.camera.near = 0.01;
+                this.camera.far = 1000;
+                this.camera.updateProjectionMatrix();
+                this.camera.lookAt(center);
+                this.controls.update();
+            }
+        },
+
+        clearAnimationViz() {
+            if (this.particleAnimationId) {
+                cancelAnimationFrame(this.particleAnimationId);
+                this.particleAnimationId = null;
+            }
+            while (this.animationGroup.children.length) {
+                const c = this.animationGroup.children[0];
+                this.animationGroup.remove(c);
+                if (c.geometry) c.geometry.dispose();
+                if (c.material) {
+                    if (Array.isArray(c.material)) c.material.forEach(m => m.dispose());
+                    else c.material.dispose();
+                }
+            }
+            this.animatedParticle = null;
+            this.animatedTrackLine = null;
+        },
+
+        /** Centroid of rendered ECAL crystals (depositGroup), or null if empty */
+        getDepositGroupCenter() {
+            if (!this.depositGroup) return null;
+            const bbox = new THREE.Box3().setFromObject(this.depositGroup);
+            if (bbox.isEmpty()) return null;
+            return bbox.getCenter(new THREE.Vector3());
+        },
+
+        /** Hit target from deposit data — valid before crystals are drawn */
+        getEventTargetCenter(ev) {
+            let deps = ev.deposits;
+            if (!deps || !deps.length) {
+                deps = buildDeposits(
+                    ev.eta || 0, ev.phi || 0, ev.profile || [], ev.energy_GeV || 10
+                );
+            }
+            if (deps && deps.length > 0) {
+                const core = deps.reduce(
+                    (prev, curr) => (prev.energy > curr.energy) ? prev : curr
+                );
+                return cmsToScene(core.x, core.y, core.z);
+            }
+            return cmsRadialPositionScene(ev.eta || 0, ev.phi || 0, 130, 0);
+        },
+
+        animateParticleEntry(ev, onComplete) {
+            this.clearAnimationViz();
+
+            this.animationGroup.visible = true;
+            this.animationGroup.frustumCulled = false;
+            this.camera.near = 0.01;
+            this.camera.far = 1000;
+            this.camera.updateProjectionMatrix();
+
+            // Mathematically find the hit target BEFORE crystals are drawn
+            let targetCenter = this.getEventTargetCenter(ev);
+            const outwardDir = targetCenter.clone().normalize();
+            if (outwardDir.lengthSq() < 0.001) outwardDir.set(0, 1, 0);
+
+            const startPos = targetCenter.clone().add(
+                outwardDir.clone().multiplyScalar(2.5)
+            );
+            const endPoint = targetCenter.clone();
+
+            const particleColor = PARTICLE_ANIM_COLORS[ev.primary] || 0xffffff;
+            const geom = new THREE.SphereGeometry(0.02, 16, 16);
+            const mat = new THREE.MeshBasicMaterial({
+                color: particleColor,
+                transparent: true,
+                opacity: 0.9,
+                depthTest: true,
+                depthWrite: false
+            });
+            this.animatedParticle = new THREE.Mesh(geom, mat);
+            this.animatedParticle.frustumCulled = false;
+            this.animatedParticle.position.copy(startPos);
+            this.animatedParticle.renderOrder = 10;
+            this.animationGroup.add(this.animatedParticle);
+
+            const trackPoints = [startPos.clone(), startPos.clone()];
+            const trackGeom = new THREE.BufferGeometry().setFromPoints(trackPoints);
+            trackGeom.computeBoundingSphere();
+            const trackMat = new THREE.LineBasicMaterial({
+                color: particleColor,
+                transparent: true,
+                opacity: 0.85,
+                depthTest: true,
+                depthWrite: false
+            });
+            this.animatedTrackLine = new THREE.Line(trackGeom, trackMat);
+            this.animatedTrackLine.frustumCulled = false;
+            this.animatedTrackLine.renderOrder = 9;
+            this.animationGroup.add(this.animatedTrackLine);
+
+            const duration = 1200;
+            const startTime = performance.now();
+
+            const step = (now) => {
+                const elapsed = now - startTime;
+                const t = Math.min(elapsed / duration, 1.0);
+                const tEased = 1 - Math.pow(1 - t, 2);
+                const currentPos = startPos.clone().lerp(endPoint, tEased);
+                this.animatedParticle.position.copy(currentPos);
+                trackPoints[1] = currentPos.clone();
+                trackGeom.setFromPoints(trackPoints);
+                const pulseScale = 1 + 0.15 * Math.sin(t * Math.PI);
+                this.animatedParticle.scale.setScalar(pulseScale);
+
+                if (t < 1.0) {
+                    this.particleAnimationId = requestAnimationFrame(step);
+                } else {
+                    this.particleAnimationId = null;
+                    this.animationGroup.remove(this.animatedParticle);
+                    this.animationGroup.remove(this.animatedTrackLine);
+                    trackGeom.dispose();
+                    trackMat.dispose();
+                    geom.dispose();
+                    mat.dispose();
+                    this.animatedParticle = null;
+                    this.animatedTrackLine = null;
+                    this.triggerECALHitFlash(endPoint, ev, particleColor, onComplete);
+                }
+            };
+            this.particleAnimationId = requestAnimationFrame(step);
+        },
+
+        triggerECALHitFlash(position, ev, color, onComplete) {
+            const energy = ev.energy_GeV || 10;
+            const showerRadius = Math.max(0.05, Math.min(Math.sqrt(energy) * 0.06, 0.5));
+
+            const flashGeom = new THREE.SphereGeometry(showerRadius, 16, 16);
+            const flashMat = new THREE.MeshBasicMaterial({
+                color: color,
+                transparent: true,
+                opacity: 1.0
+            });
+            const flash = new THREE.Mesh(flashGeom, flashMat);
+            flash.position.copy(position);
+            this.animationGroup.add(flash);
+
+            const startTime = performance.now();
+            const flashDuration = 800;
+
+            const animateFlash = (now) => {
+                const t = Math.min((now - startTime) / flashDuration, 1.0);
+                flash.scale.setScalar(1 + t * 2);
+                flashMat.opacity = 1.0 - t;
+                if (t < 1.0) {
+                    requestAnimationFrame(animateFlash);
+                } else {
+                    this.animationGroup.remove(flash);
+                    flashGeom.dispose();
+                    flashMat.dispose();
+                    this.showAnimatedDeposits(ev);
+                    if (!this.ecalOnlyMode) this.renderTracks(ev);
+                    if (onComplete) onComplete();
+                }
+            };
+            requestAnimationFrame(animateFlash);
+        },
+
+        showAnimatedDeposits(ev) {
+            this.renderEcalCrystalVolumes(ev);
+            this.fitCameraToECAL();
+            if (pileupActive) this.renderPileupOverlay(ev);
+        },
+
+        fitCameraToECAL() {
+            this.setCameraView('default');
+        },
+
+        // ── Pile-up overlay ────────────────────────────────────────────────
+        // Renders a semi-transparent cyan layer on top of every ECAL crystal
+        // to visualise that pile-up energy is diffusely deposited everywhere.
+        // Intensity (opacity) scales with the pile-up mu parameter.
+        renderPileupOverlay(ev) {
+            if (!this.pileupGroup) return;
+            // Re-use the same deposit list as the main render so positions match
+            let deposits = ev.deposits;
+            if (!deposits || !deposits.length) {
+                deposits = buildDeposits(
+                    ev.eta || 0, ev.phi || 0, ev.profile || [], ev.energy_GeV || 10
+                );
+            }
+            if (!deposits.length) return;
+
+            // Expected pile-up per crystal: spread mu×0.5 GeV uniformly
+            const mu           = ev.pile_up_mu || 6.0;
+            const puTotalGeV   = mu * 0.5;
+            const puPerCrystal = puTotalGeV / deposits.length;
+            const maxE         = Math.max(...deposits.map(d => d.energy), 1e-6);
+
+            const CW  = 1.348 * CMS_SCENE_SCALE;
+            const CL  = (23.0 / 45) * CMS_SCENE_SCALE;
+            const GAP = 0.98;
+
+            const puGroup = new THREE.Group();
+
+            deposits.forEach((d) => {
+                // Scale same as primary crystal so boxes align perfectly
+                const t   = d.energy / maxE;
+                const ss  = 0.75 + 0.5 * t;
+                const w   = CW * ss * GAP * 1.02;  // 2% larger so it peeks through
+                const h   = CW * ss * GAP * 1.02;
+                const l   = CL * ss * GAP * 1.02;
+
+                const geom = new THREE.BoxGeometry(w, l, h);
+                // Cyan: #00bcd4  — opacity proportional to relative pile-up contribution
+                const opacity = Math.min(0.40, 0.10 + (puPerCrystal / maxE) * 3.0);
+                const mat = new THREE.MeshBasicMaterial({
+                    color: 0x00bcd4,
+                    transparent: true,
+                    opacity,
+                    depthWrite: false,   // don't interfere with crystal z-sorting
+                });
+                const mesh = new THREE.Mesh(geom, mat);
+                mesh.position.copy(cmsToScene(d.x, d.y, d.z));
+                puGroup.add(mesh);
+            });
+
+            this.pileupGroup.add(puGroup);
+        },
+
+        renderEcalCrystalVolumes(ev) {
+            let deposits = ev.deposits;
+            if (!deposits || !deposits.length) {
+                deposits = buildDeposits(ev.eta || 0, ev.phi || 0, ev.profile || [], ev.energy_GeV || 10);
+            }
+            if (!deposits.length) return;
+
+            const maxE = Math.max(...deposits.map((d) => d.energy), 1e-6);
+            // Physical CMS ECAL crystal dimensions (cm) → scene units via CMS_SCENE_SCALE
+            const CW = 1.348 * CMS_SCENE_SCALE;   // crystal cross-section per grid step
+            const CL = (23.0 / 45) * CMS_SCENE_SCALE;  // crystal layer depth per z-step
+            const GAP = 0.98;                       // 2 % shrink → natural gaps
+
+            const crystalGroup = new THREE.Group();
+
+            deposits.forEach((d, i) => {
+                const t = d.energy / maxE;
+                const sizeScale = 0.75 + 0.5 * t;
+                const w = CW * sizeScale * GAP;
+                const h = CW * sizeScale * GAP;
+                const l = CL * sizeScale * GAP;
+
+                const geom = new THREE.BoxGeometry(w, l, h);  // y=depth (into crystal)
+                const color = viridisColor(t);
+                const mat = new THREE.MeshStandardMaterial({
+                    color,
+                    emissive: color.clone().multiplyScalar(0.2),
+                    emissiveIntensity: 0.2,
+                    metalness: 0.25,
+                    roughness: 0.45,
+                    transparent: true,
+                    opacity: 0.92
+                });
+
+                const mesh = new THREE.Mesh(geom, mat);
+                mesh.position.copy(cmsToScene(d.x, d.y, d.z));
+                mesh.userData = {
+                    isEcalCrystal: true,
+                    crystalId: i,
+                    energy: d.energy,
+                    eta: d.eta,
+                    phi: d.phi,
+                    cmsX: d.x,
+                    cmsY: d.y,
+                    cmsZ: d.z,
+                    _origMaterial: {
+                        color: mat.color.getHex(),
+                        emissive: mat.emissive.getHex(),
+                        emissiveIntensity: mat.emissiveIntensity,
+                        opacity: mat.opacity
+                    }
+                };
+
+                // ── Edge grid lines (child of mesh so they move/scale together) ──
+                const edgeGeom = new THREE.EdgesGeometry(geom);
+                const edgeMat = new THREE.LineBasicMaterial({
+                    color: 0x111111,
+                    transparent: true,
+                    opacity: 0.3
+                });
+                mesh.add(new THREE.LineSegments(edgeGeom, edgeMat));
+
+                crystalGroup.add(mesh);
+                this.ecalCrystalMeshes.push(mesh);
+            });
+
+            this.depositGroup.add(crystalGroup);
+        },
+
+        getCrystalRaycastHit() {
+            this.raycaster.setFromCamera(this.mouse, this.camera);
+
+            const crystalHits = this.raycaster.intersectObjects(this.ecalCrystalMeshes, false);
+            if (crystalHits.length) {
+                return { mesh: crystalHits[0].object, point: crystalHits[0].point, source: 'crystal' };
+            }
+
+            if (this.ecalDetectorMeshes.length) {
+                const detHits = this.raycaster.intersectObjects(this.ecalDetectorMeshes, true);
+                if (detHits.length) {
+                    const point = detHits[0].point;
+                    let nearest = null;
+                    let minDist = Infinity;
+                    const threshold = ECAL_NORM_SIZE * 0.15;  // 15 % of normalised group size
+                    this.ecalCrystalMeshes.forEach((mesh) => {
+                        const dist = mesh.position.distanceTo(point);
+                        if (dist < minDist) {
+                            minDist = dist;
+                            nearest = mesh;
+                        }
+                    });
+                    if (nearest && minDist < threshold) {
+                        return { mesh: nearest, point, source: 'detector-proximity' };
+                    }
+                    return {
+                        mesh: detHits[0].object,
+                        point,
+                        source: 'detector',
+                        intersection: detHits[0]
+                    };
+                }
+            }
+            return null;
+        },
+
+        highlightCrystal(mesh) {
+            if (this.hoveredCrystal === mesh) return;
+            this.clearCrystalHighlight(false);
+            this.hoveredCrystal = mesh;
+            if (!mesh || !mesh.material) return;
+
+            const mat = mesh.material;
+            if (mesh.userData.isEcalCrystal) {
+                mat.emissive.setHex(0x00d4ff);
+                mat.emissiveIntensity = 0.75;
+                mat.opacity = 1.0;
+            } else if (mesh.userData.isEcalDetector) {
+                mat.emissive.setHex(0x00d4ff);
+                mat.emissiveIntensity = 0.35;
+                mat.opacity = Math.min(0.65, mat.opacity + 0.2);
+            }
+        },
+
+        clearCrystalHighlight(clearSelected = false) {
+            if (this.hoveredCrystal && this.hoveredCrystal.material) {
+                const orig = this.hoveredCrystal.userData._origMaterial;
+                if (orig && this.hoveredCrystal !== this.selectedCrystal) {
+                    const mat = this.hoveredCrystal.material;
+                    mat.color.setHex(orig.color);
+                    mat.emissive.setHex(orig.emissive);
+                    mat.emissiveIntensity = orig.emissiveIntensity;
+                    mat.opacity = orig.opacity;
+                }
+            }
+            this.hoveredCrystal = null;
+
+            if (clearSelected && this.selectedCrystal && this.selectedCrystal.material) {
+                const orig = this.selectedCrystal.userData._origMaterial;
+                if (orig) {
+                    const mat = this.selectedCrystal.material;
+                    mat.color.setHex(orig.color);
+                    mat.emissive.setHex(orig.emissive);
+                    mat.emissiveIntensity = orig.emissiveIntensity;
+                    mat.opacity = orig.opacity;
+                }
+                this.selectedCrystal = null;
+            }
+        },
+
+        markCrystalSelected(mesh) {
+            if (this.selectedCrystal && this.selectedCrystal !== mesh) {
+                const prevOrig = this.selectedCrystal.userData._origMaterial;
+                if (prevOrig && this.selectedCrystal.material) {
+                    const mat = this.selectedCrystal.material;
+                    mat.color.setHex(prevOrig.color);
+                    mat.emissive.setHex(prevOrig.emissive);
+                    mat.emissiveIntensity = prevOrig.emissiveIntensity;
+                    mat.opacity = prevOrig.opacity;
+                }
+            }
+            this.selectedCrystal = mesh;
+            if (mesh && mesh.material) {
+                mesh.material.emissive.setHex(0x39ff14);
+                mesh.material.emissiveIntensity = 0.85;
+                mesh.material.opacity = 1.0;
+            }
+        },
+
+        showCrystalTooltip(clientX, clientY, hit) {
+            const tooltip = document.getElementById('tooltip');
+            const ud = hit.mesh.userData;
+            let html = '';
+
+            if (ud.isEcalCrystal) {
+                html =
+                    `<div class="tooltip-title">ECAL crystal #${ud.crystalId + 1}</div>` +
+                    `E<sub>dep</sub> = <strong>${ud.energy.toFixed(3)} GeV</strong><br>` +
+                    `η = ${ud.eta.toFixed(3)} · φ = ${ud.phi.toFixed(3)} rad<br>` +
+                    `<span class="tooltip-coords">` +
+                    `x = ${ud.cmsX.toFixed(2)} cm<br>` +
+                    `y = ${ud.cmsY.toFixed(2)} cm<br>` +
+                    `z = ${ud.cmsZ.toFixed(2)} cm` +
+                    `</span>`;
+            } else if (hit.point) {
+                const p = hit.point;
+                html =
+                    `<div class="tooltip-title">ECAL detector volume</div>` +
+                    `<span class="tooltip-coords">` +
+                    `scene (x,y,z) = (${p.x.toFixed(3)}, ${p.y.toFixed(3)}, ${p.z.toFixed(3)})` +
+                    `</span><br>` +
+                    `<span style="color:#6b7a99">Shift+click nearby crystal to zoom</span>`;
+            }
+
+            tooltip.innerHTML = html;
+            tooltip.classList.add('visible');
+            tooltip.style.left = (clientX + 14) + 'px';
+            tooltip.style.top = (clientY + 14) + 'px';
+        },
+
+        zoomToCrystal(mesh) {
+            if (!mesh || !this.camera || !this.controls) return;
+
+            mesh.updateMatrixWorld(true);
+            const box = new THREE.Box3().setFromObject(mesh);
+            if (box.isEmpty()) return;
+
+            const center = box.getCenter(new THREE.Vector3());
+            const size = box.getSize(new THREE.Vector3());
+            const maxDim = Math.max(size.x, size.y, size.z, 0.001);
+            const fov = this.camera.fov * (Math.PI / 180);
+            const distance = (maxDim / 2) / Math.tan(fov / 2) * 3.2;
+
+            const offset = this.camera.position.clone().sub(this.controls.target);
+            if (offset.lengthSq() < 1e-8) {
+                offset.set(0.55, 0.35, 1.0);
+            }
+            offset.normalize().multiplyScalar(distance);
+            const position = center.clone().add(offset);
+
+            this.markCrystalSelected(mesh);
+            this.animateCameraTo(center, position, CAMERA_ANIMATION_MS);
+        },
+
+        disposeObject3D(obj) {
+            obj.traverse((node) => {
+                if (node.geometry) node.geometry.dispose();
+                if (node.material) {
+                    (Array.isArray(node.material) ? node.material : [node.material])
+                        .forEach((m) => m.dispose());
+                }
+            });
+        },
+
+        clearEventViz() {
+            this.clearAnimationViz();
+            while (this.trackGroup.children.length) {
+                const c = this.trackGroup.children[0];
+                this.trackGroup.remove(c);
+                this.disposeObject3D(c);
+            }
+            while (this.depositGroup.children.length) {
+                const c = this.depositGroup.children[0];
+                this.depositGroup.remove(c);
+                this.disposeObject3D(c);  // handles nested crystalGroup recursively
+            }
+            while (this.pileupGroup && this.pileupGroup.children.length) {
+                const c = this.pileupGroup.children[0];
+                this.pileupGroup.remove(c);
+                this.disposeObject3D(c);
+            }
+            this.hoverables = [];
+            this.ecalCrystalMeshes = [];
+            this.clearCrystalHighlight(true);
+        },
+
+        updateEventInfo(index, ev) {
+            document.getElementById('eventId').textContent = String(index + 1);
+            document.getElementById('trueEnergy').textContent = ev.energy_GeV.toFixed(2) + ' GeV';
+            document.getElementById('eventEta').textContent = ev.eta.toFixed(3);
+            document.getElementById('eventPhi').textContent = ev.phi.toFixed(3) + ' rad';
+            document.getElementById('primaryType').textContent = ev.primary;
+            document.getElementById('eventSlider').value = index;
+            document.getElementById('eventCounter').textContent = `${index + 1} / ${this.events.length}`;
+            document.getElementById('physicsBadge').classList.add('visible');
+        },
+
+        async displayEvent(index, withAnimation = true) {
+            if (index < 0 || index >= this.events.length) return;
+            this.currentEventIndex = index;
+
+            let ev = this.eventCache[index];
+            if (!ev) {
+                const res = await fetch(`/api/events/${index}`);
+                const json = await res.json();
+                if (!json.success) {
+                    console.error('Failed to load event', index, json.error);
+                    return;
+                }
+                ev = mapServerEvent(json.data, index);
+                this.eventCache[index] = ev;
+            }
+
+            this.clearEventViz();
+            this.updateEventInfo(index, ev);
+            this.updateCharts(ev);
+
+            if (withAnimation) {
+                playParticleSound(ev.primary);
+                this.animateParticleEntry(ev);
+            } else {
+                this.showAnimatedDeposits(ev);
+                if (!this.ecalOnlyMode) this.renderTracks(ev);
+            }
+        },
+
+        renderTracks(ev) {
+            if (this.ecalOnlyMode) return;
+
+            const targetCenter = this.getDepositGroupCenter() || this.getEventTargetCenter(ev);
+            const outwardDir = targetCenter.clone().normalize();
+            if (outwardDir.lengthSq() < 0.001) outwardDir.set(0, 1, 0);
+            const startPos = targetCenter.clone().add(
+                outwardDir.clone().multiplyScalar(TRACK_OUTER_OFFSET_SCENE)
+            );
+
+            ev.particles.forEach((p) => {
+                const geom = new THREE.BufferGeometry().setFromPoints([
+                    startPos.clone(),
+                    targetCenter.clone()
+                ]);
+                const mat = new THREE.LineBasicMaterial({
+                    color: p.color,
+                    transparent: true,
+                    opacity: 0.85
+                });
+                const line = new THREE.Line(geom, mat);
+                line.userData = p;
+                this.trackGroup.add(line);
+                this.hoverables.push(line);
+            });
+        },
+
+        renderDeposits(ev) {
+            ev.deposits.forEach((d) => {
+                const radius = 0.01 + Math.sqrt(d.energy) * 0.003;
+                const geom = new THREE.SphereGeometry(radius, 10, 10);
+                const mat = new THREE.MeshBasicMaterial({
+                    color: viridisColor(d.fraction),
+                    transparent: true,
+                    opacity: 0.75
+                });
+                const mesh = new THREE.Mesh(geom, mat);
+                mesh.position.set(d.x, d.y, d.z);
+                mesh.userData = d;
+                this.depositGroup.add(mesh);
+                this.hoverables.push(mesh);
+            });
+        },
+
+        chartDefaults() {
+            return {
+                responsive: true,
+                maintainAspectRatio: false,
+                plugins: {
+                    legend: {
+                        labels: { color: '#8a9bb8', font: { size: 10 }, boxWidth: 12 }
+                    }
+                },
+                scales: {
+                    x: {
+                        ticks: { color: '#6b7a99', font: { family: 'JetBrains Mono', size: 9 } },
+                        grid: { color: 'rgba(255,255,255,0.06)' }
+                    },
+                    y: {
+                        ticks: { color: '#6b7a99', font: { family: 'JetBrains Mono', size: 9 } },
+                        grid: { color: 'rgba(255,255,255,0.06)' }
+                    }
+                }
+            };
+        },
+
+        initCharts() {
+            const pts = this.events.map(e => e.pt);
+            const ctxPt = document.getElementById('chart-pt').getContext('2d');
+            const bins = 12;
+            const maxPt = Math.max(...pts);
+            const hist = new Array(bins).fill(0);
+            const labels = [];
+            pts.forEach(p => {
+                const b = Math.min(bins - 1, Math.floor((p / maxPt) * bins));
+                hist[b]++;
+            });
+            for (let i = 0; i < bins; i++) {
+                labels.push((i * maxPt / bins).toFixed(0));
+            }
+            this.charts.pt = new Chart(ctxPt, {
+                type: 'bar',
+                data: {
+                    labels,
+                    datasets: [{
+                        label: 'Events',
+                        data: hist,
+                        backgroundColor: 'rgba(0, 212, 255, 0.45)',
+                        borderColor: '#00d4ff',
+                        borderWidth: 1
+                    }]
+                },
+                options: {
+                    ...this.chartDefaults(),
+                    plugins: { legend: { display: false } },
+                    scales: {
+                        x: { title: { display: true, text: 'pT (GeV)', color: '#6b7a99' }, ...this.chartDefaults().scales.x },
+                        y: { ...this.chartDefaults().scales.y }
+                    }
+                }
+            });
+
+            const zMasses = this.events.map((e, i) => {
+                const m = 2 * e.energy_GeV * (0.92 + 0.08 * Math.random());
+                return e.isZee ? m * 1.00842 * (90 / 91.12) + (91.12 - 90) : m * (0.5 + Math.random());
+            });
+            this.charts.zmass = new Chart(document.getElementById('chart-zmass').getContext('2d'), {
+                type: 'bar',
+                data: {
+                    labels: ['85', '88', '90', '91', '93', '95', '98'],
+                    datasets: [{
+                        label: 'Events',
+                        data: [2, 4, 8, 14, 6, 3, 2],
+                        backgroundColor: (c) => c.dataIndex === 3 ? 'rgba(57, 255, 20, 0.6)' : 'rgba(255, 107, 53, 0.35)',
+                        borderColor: (c) => c.dataIndex === 3 ? '#39ff14' : '#ff6b35',
+                        borderWidth: 1
+                    }]
+                },
+                options: {
+                    ...this.chartDefaults(),
+                    plugins: { legend: { display: false } },
+                    scales: {
+                        x: { title: { display: true, text: 'M (GeV)', color: '#6b7a99' }, ...this.chartDefaults().scales.x },
+                        y: { ...this.chartDefaults().scales.y }
+                    }
+                }
+            });
+            this._zMasses = zMasses;
+        },
+
+        updateCharts(ev) {
+            const ctxE = document.getElementById('chart-energy').getContext('2d');
+            if (this.charts.energy) this.charts.energy.destroy();
+            const measuredOffset = Math.abs((ev.e_measured || ev.energy_GeV * 0.96) - ev.energy_GeV);
+            this.charts.energy = new Chart(ctxE, {
+                type: 'bar',
+                data: {
+                    labels: [
+                        'True',
+                        'Measured (Raw)',
+                        'PINN',
+                        'Vanilla NN'
+                    ],
+                    datasets: [{
+                        label: 'Energy (GeV)',
+                        data: [ev.energy_GeV, ev.e_measured || ev.energy_GeV * 0.96, ev.pinn_reco, ev.nn_reco],
+                        backgroundColor: ['#39ff14', '#f39c12', '#00d4ff', '#ff6b35'],
+                        borderWidth: 0
+                    }]
+                },
+                options: {
+                    indexAxis: 'y',
+                    ...this.chartDefaults(),
+                    plugins: { legend: { display: false } },
+                    scales: {
+                        x: {
+                            title: { display: true, text: 'GeV', color: '#6b7a99' },
+                            ...this.chartDefaults().scales.x
+                        },
+                        y: { ...this.chartDefaults().scales.y }
+                    }
+                }
+            });
+            // Update measured-offset line below the MAE row
+            const measOffEl = document.getElementById('measuredOffset');
+            if (measOffEl) measOffEl.textContent =
+                `Measured offset: ±${measuredOffset.toFixed(2)} GeV vs True`;
+
+            const ctxS = document.getElementById('chart-shower').getContext('2d');
+            if (this.charts.shower) this.charts.shower.destroy();
+
+            // Normalise both curves to 0–1 so their shapes are directly
+            // comparable regardless of absolute energy magnitude.
+            const measRaw    = ev.profile.length ? ev.profile : [0];
+            const theoryRaw  = ev.profile_theory && ev.profile_theory.length
+                               ? ev.profile_theory
+                               : measRaw.map(() => 0);
+
+            const measNorm   = normaliseProfile(measRaw);
+            const theoryNorm = normaliseProfile(theoryRaw);
+
+            // Depth labels: use pre-computed depths from backend (in X₀ units)
+            const depthLabels = ev.depths.length
+                ? ev.depths.map(d => parseFloat(d).toFixed(1))
+                : measNorm.map((_, i) => (i * 25.8 / Math.max(measNorm.length - 1, 1)).toFixed(1));
+
+            // t_max annotation label (shown in legend only when available)
+            const tMaxLabel = ev.t_max != null
+                ? `Gaisser–Hillas  (t_max = ${ev.t_max.toFixed(1)} X₀)`
+                : 'Gaisser–Hillas (theory)';
+
+            this.charts.shower = new Chart(ctxS, {
+                type: 'line',
+                data: {
+                    labels: depthLabels,
+                    datasets: [
+                        {
+                            label: 'Measured deposits',
+                            data: measNorm,
+                            borderColor: '#2ecc40',
+                            backgroundColor: 'rgba(46, 204, 64, 0.10)',
+                            fill: true,
+                            tension: 0.35,
+                            pointRadius: 0,
+                            borderWidth: 2
+                        },
+                        {
+                            label: tMaxLabel,
+                            data: theoryNorm,
+                            borderColor: '#00aaff',
+                            borderDash: [5, 4],
+                            fill: false,
+                            tension: 0.35,
+                            pointRadius: 0,
+                            borderWidth: 2
+                        }
+                    ]
+                },
+                options: {
+                    ...this.chartDefaults(),
+                    plugins: {
+                        ...this.chartDefaults().plugins,
+                        legend: {
+                            display: true,
+                            labels: {
+                                color: '#8a9bb8',
+                                font: { size: 10 },
+                                boxWidth: 20,
+                                generateLabels(chart) {
+                                    return chart.data.datasets.map((ds, i) => ({
+                                        text: ds.label,
+                                        fillStyle: 'transparent',
+                                        strokeStyle: ds.borderColor,
+                                        lineWidth: ds.borderWidth || 2,
+                                        lineDash: ds.borderDash || [],
+                                        hidden: !chart.isDatasetVisible(i),
+                                        datasetIndex: i
+                                    }));
+                                }
+                            }
+                        }
+                    },
+                    scales: {
+                        x: {
+                            title: { display: true, text: 'Depth (X₀)', color: '#6b7a99' },
+                            ...this.chartDefaults().scales.x,
+                            ticks: {
+                                ...this.chartDefaults().scales.x.ticks,
+                                maxTicksLimit: 10
+                            }
+                        },
+                        y: {
+                            title: { display: true, text: 'Normalised energy (a.u.)', color: '#6b7a99' },
+                            ...this.chartDefaults().scales.y,
+                            min: 0,
+                            max: 1.05
+                        }
+                    }
+                }
+            });
+
+            const ctxO = document.getElementById('chart-occupancy').getContext('2d');
+            if (this.charts.occupancy) this.charts.occupancy.destroy();
+            const etaBins = 8, phiBins = 12;
+            const heat = [];
+            for (let i = 0; i < etaBins * phiBins; i++) heat.push(0);
+            this.events.forEach(e => {
+                const ei = Math.floor((e.eta + 1.5) / 3 * etaBins);
+                const pi = Math.floor(((e.phi + Math.PI) / (2 * Math.PI)) * phiBins);
+                const idx = Math.min(etaBins * phiBins - 1, Math.max(0, ei * phiBins + pi));
+                heat[idx]++;
+            });
+            const highlight = Math.floor((ev.eta + 1.5) / 3 * etaBins) * phiBins +
+                Math.floor(((ev.phi + Math.PI) / (2 * Math.PI)) * phiBins);
+
+            this.charts.occupancy = new Chart(ctxO, {
+                type: 'bar',
+                data: {
+                    labels: heat.map((_, i) => ''),
+                    datasets: [{
+                        label: 'Hits',
+                        data: heat,
+                        backgroundColor: heat.map((_, i) =>
+                            i === highlight ? 'rgba(0, 212, 255, 0.85)' : 'rgba(100, 120, 160, 0.35)'
+                        )
+                    }]
+                },
+                options: {
+                    ...this.chartDefaults(),
+                    plugins: {
+                        legend: { display: false },
+                        title: {
+                            display: true,
+                            text: `η = ${ev.eta.toFixed(2)}  ·  φ = ${ev.phi.toFixed(2)} rad`,
+                            color: '#6b7a99',
+                            font: { size: 10 }
+                        }
+                    },
+                    scales: {
+                        x: { display: false },
+                        y: { ...this.chartDefaults().scales.y }
+                    }
+                }
+            });
+        },
+
+        nextEvent() {
+            if (!this.events.length) return;
+            const next = (this.currentEventIndex + 1) % this.events.length;
+            this.displayEvent(next);
+        },
+
+        previousEvent() {
+            if (!this.events.length) return;
+            const prev = (this.currentEventIndex - 1 + this.events.length) % this.events.length;
+            this.displayEvent(prev);
+        },
+
+        jumpToEvent(i) {
+            this.displayEvent(i, false);
+        },
+
+        togglePlayback() {
+            this.isPlaying = !this.isPlaying;
+            const btn = document.getElementById('playBtn');
+            btn.textContent = this.isPlaying ? '⏸ Pause' : '▶ Play';
+            clearInterval(this.playInterval);
+            if (this.isPlaying) {
+                this.playInterval = setInterval(() => this.nextEvent(), 2800);
+            }
+        },
+
+        applyDetectorVisibility() {
+            this.detectorGroup.traverse((node) => {
+                if (!node.isMesh) return;
+                const sub = node.userData.subsystem || classifySubsystem(node.name);
+                node.visible = this.ecalOnlyMode ? sub === 'ecal' : true;
+            });
+            if (this.gridHelper) {
+                this.gridHelper.visible = !this.ecalOnlyMode;
+            }
+            if (this.trackGroup) {
+                this.trackGroup.visible = !this.ecalOnlyMode;
+            }
+            if (this.animationGroup) {
+                this.animationGroup.visible = !this.ecalOnlyMode;
+            }
+            if (this.ecalOnlyMode) {
+                this.clearAnimationViz();
+            }
+        },
+
+        applyCameraClippingForMode() {
+            if (this.ecalOnlyMode) {
+                this.camera.far = this.ecalCameraFar;
+                this.controls.minDistance = 0.05;
+                this.controls.maxDistance = 200;
+            } else {
+                this.camera.far = this.fullCameraFar;
+                this.controls.minDistance = 0.1;
+                this.controls.maxDistance = 20000;
+            }
+            this.camera.near = 0.01;
+            this.camera.updateProjectionMatrix();
+        },
+
+        setEcalCrystalView() {
+            this.setCameraView('ecalCrystal');
+        },
+
+        setEcalBarrelView() {
+            this.setCameraView('barrel');
+        },
+
+        toggleEcalOnly() {
+            this.ecalOnlyMode = !this.ecalOnlyMode;
+            const btn = document.getElementById('ecalModeBtn');
+            if (btn) {
+                btn.textContent = this.ecalOnlyMode ? 'Full CMS' : 'ECAL Only';
+            }
+            this.applyDetectorVisibility();
+            this.applyCameraClippingForMode();
+            if (this.animationGroup) {
+                this.animationGroup.visible = true;
+            }
+            if (this.ecalOnlyMode) {
+                this.setCameraView('default');
+            } else {
+                this.fitCamera(true);
+            }
+        },
+
+        setCameraView(viewKey) {
+            if (!this.camera || !this.controls) return;
+            this.applyCameraClippingForMode();
+
+            let center = new THREE.Vector3(0, 0, 0);
+            if (viewKey !== 'barrel') {
+                const bbox = new THREE.Box3().setFromObject(this.depositGroup);
+                if (!bbox.isEmpty()) {
+                    center = bbox.getCenter(new THREE.Vector3());
+                }
+            }
+
+            let spec = CAMERA_VIEW_SPECS[viewKey] || CAMERA_VIEW_SPECS.default;
+            if (this.ecalOnlyMode) {
+                spec = CAMERA_VIEW_SPECS.ecalCrystal;
+            }
+
+            this.controls.target.copy(center);
+            const targetPos = center.clone().add(spec.offset);
+
+            this.camera.near = 0.01;
+            this.camera.far = 1000;
+            this.camera.updateProjectionMatrix();
+
+            this.animateCameraTo(center, targetPos, 900);
+        },
+
+        resetCamera() {
+            this.setCameraView('default');
+        },
+
+        setupCameraButtons() {
+            document.querySelectorAll('[data-camera-view]').forEach((btn) => {
+                btn.addEventListener('click', (e) => {
+                    e.preventDefault();
+                    const view = btn.getAttribute('data-camera-view');
+                    if (!view) return;
+                    if (view === 'ecalCrystal') {
+                        this.setEcalCrystalView();
+                    } else {
+                        this.setCameraView(view);
+                    }
+                });
+            });
+
+            const resetBtn = document.getElementById('camViewReset');
+            if (resetBtn) {
+                resetBtn.addEventListener('click', (e) => {
+                    e.preventDefault();
+                    this.resetCamera();
+                });
+            }
+
+            const ecalBtn = document.getElementById('ecalModeBtn');
+            if (ecalBtn) {
+                ecalBtn.addEventListener('click', (e) => {
+                    e.preventDefault();
+                    this.toggleEcalOnly();
+                });
+            }
+        },
+
+        setupInteractions() {
+            this.setupCameraButtons();
+            const canvas = document.getElementById('canvas');
+            const tooltip = document.getElementById('tooltip');
+
+            canvas.addEventListener('dblclick', () => this.resetCamera());
+
+            canvas.addEventListener('mousemove', (e) => {
+                const rect = canvas.getBoundingClientRect();
+                this.mouse.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+                this.mouse.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+
+                const crystalHit = this.getCrystalRaycastHit();
+                if (crystalHit && (crystalHit.mesh.userData.isEcalCrystal || crystalHit.source === 'detector-proximity')) {
+                    this.highlightCrystal(crystalHit.mesh);
+                    this.showCrystalTooltip(e.clientX, e.clientY, crystalHit);
+                    canvas.classList.add('crystal-hover');
+                    canvas.classList.remove('crystal-zoom');
+                    return;
+                }
+
+                if (crystalHit && crystalHit.source === 'detector') {
+                    this.highlightCrystal(crystalHit.mesh);
+                    this.showCrystalTooltip(e.clientX, e.clientY, crystalHit);
+                    canvas.classList.add('crystal-hover');
+                    return;
+                }
+
+                this.clearCrystalHighlight(false);
+                this.raycaster.setFromCamera(this.mouse, this.camera);
+                const trackHits = this.raycaster.intersectObjects(this.hoverables, true);
+                if (trackHits.length) {
+                    const ud = trackHits[0].object.userData;
+                    tooltip.classList.add('visible');
+                    tooltip.style.left = (e.clientX + 14) + 'px';
+                    tooltip.style.top = (e.clientY + 14) + 'px';
+                    tooltip.innerHTML =
+                        `<div class="tooltip-title">${ud.type || 'Particle track'}</div>` +
+                        `E = ${(ud.energy_gev || 0).toFixed(2)} GeV<br>` +
+                        `η = ${(ud.eta || 0).toFixed(3)} · φ = ${(ud.phi || 0).toFixed(3)} rad`;
+                    canvas.classList.remove('crystal-hover', 'crystal-zoom');
+                    return;
+                }
+
+                tooltip.classList.remove('visible');
+                canvas.classList.remove('crystal-hover', 'crystal-zoom');
+            });
+
+            canvas.addEventListener('click', (e) => {
+                if (!e.shiftKey) return;
+                e.preventDefault();
+
+                const rect = canvas.getBoundingClientRect();
+                this.mouse.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+                this.mouse.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+
+                const crystalHit = this.getCrystalRaycastHit();
+                if (crystalHit && crystalHit.mesh.userData.isEcalCrystal) {
+                    this.zoomToCrystal(crystalHit.mesh);
+                    canvas.classList.add('crystal-zoom');
+                    return;
+                }
+
+                if (crystalHit && crystalHit.source === 'detector-proximity') {
+                    this.zoomToCrystal(crystalHit.mesh);
+                    canvas.classList.add('crystal-zoom');
+                }
+            });
+
+            document.addEventListener('keydown', (e) => {
+                if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
+                if (e.key === 'ArrowRight') this.nextEvent();
+                if (e.key === 'ArrowLeft') this.previousEvent();
+                if (e.key === ' ') { e.preventDefault(); this.togglePlayback(); }
+                if (e.key === '1') this.setCameraView('side');
+                if (e.key === '2') this.setCameraView('endcap');
+                if (e.key === '3') this.setCameraView('barrel');
+                if (e.key === '4') this.setEcalCrystalView();
+                if (e.key === 'r' || e.key === 'R') this.resetCamera();
+                if (e.key === 'e' || e.key === 'E') this.toggleEcalOnly();
+            });
+
+            document.getElementById('aboutToggle').addEventListener('click', () => {
+                document.getElementById('aboutBody').classList.toggle('open');
+                const t = document.getElementById('aboutToggle');
+                t.textContent = document.getElementById('aboutBody').classList.contains('open')
+                    ? '▾ About this visualization' : '▸ About this visualization';
+            });
+        },
+
+        onResize() {
+            const canvas = document.getElementById('canvas');
+            const wrap = canvas.parentElement;
+            const w = wrap.clientWidth;
+            const h = wrap.clientHeight;
+            if (!w || !h) return;
+            this.camera.aspect = w / h;
+            this.camera.updateProjectionMatrix();
+            this.renderer.setSize(w, h);
+        },
+
+        animate() {
+            requestAnimationFrame(() => this.animate());
+            if (typeof TWEEN !== 'undefined') {
+                TWEEN.update();
+            }
+            if (this.controls) this.controls.update();
+            if (this.renderer && this.scene && this.camera) {
+                this.renderer.render(this.scene, this.camera);
+            }
+        }
+    };
+
+    window.app = app;
+
+    function boot() {
+        if (typeof THREE === 'undefined') {
+            setTimeout(boot, 100);
+            return;
+        }
+        const OC = typeof OrbitControls !== 'undefined' ? OrbitControls : THREE.OrbitControls;
+        if (!OC || typeof Chart === 'undefined' || typeof TWEEN === 'undefined') {
+            setTimeout(boot, 100);
+            return;
+        }
+        try {
+            app.init().then(() => app.animate()).catch((err) => {
+                console.error('Init failed:', err);
+                document.getElementById('loading').textContent = 'Initialization error — see console';
+            });
+        } catch (err) {
+            console.error('Init failed:', err);
+            document.getElementById('loading').textContent = 'Initialization error — see console';
+        }
+    }
+
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', boot);
+    } else {
+        boot();
+    }
+    </script>
+</body>
+</html>
