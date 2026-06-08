@@ -27,8 +27,14 @@ Data Format Output:
 
 import argparse
 import numpy as np
-import pandas as pd
 import json
+
+try:
+    import pandas as pd
+    HAS_PANDAS = True
+except ImportError:
+    HAS_PANDAS = False
+    pd = None  # type: ignore
 from dataclasses import dataclass, asdict
 from typing import Tuple, Dict, List, Optional
 from pathlib import Path
@@ -1076,7 +1082,7 @@ class CERNECALSimulator:
             train_count = int(train_val_test_split[0] * n_events)
             test_count = n_events - train_count
 
-            if HAS_SKLEARN and train_val_test_split[1] > 0:
+            if HAS_SKLEARN and HAS_PANDAS and train_val_test_split[1] > 0:
                 try:
                     energy_strata = pd.qcut(energies_for_split, q=5, labels=False, duplicates='drop')
                     
@@ -1215,7 +1221,7 @@ class CERNECALSimulator:
                            save_path: str = "ecal_summary.csv",
                            energy_range: Tuple[float, float] = (10.0, 500.0),
                            eta_range: Tuple[float, float] = (-2.5, 2.5),
-                           test_size: float = 0.2) -> pd.DataFrame:
+                           test_size: float = 0.2):
         """
         Export summary statistics as CSV for quick analysis and validation.
         
@@ -1227,6 +1233,8 @@ class CERNECALSimulator:
         Returns:
             DataFrame with event summaries
         """
+        if not HAS_PANDAS:
+            raise ImportError("pandas is required for CSV export (pip install pandas)")
         split_labels = assign_data_splits(n_events, test_size, self.seed)
         records = []
 

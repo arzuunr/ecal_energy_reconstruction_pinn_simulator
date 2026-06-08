@@ -1,0 +1,7 @@
+# Full local development / training stack (install alongside requirements.txt)
+-r requirements.txt
+torch>=2.0.0
+pandas>=2.0.0
+h5py>=3.9.0
+werkzeug>=2.3.6
+requests>=2.31.0

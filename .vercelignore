@@ -1,0 +1,32 @@
+# Large datasets
+*.hdf5
+*.h5
+*.csv
+dataset_*.hdf5
+Wenu*.csv
+Zee*.csv
+
+# Local DB / cache
+*.db
+events.db
+__pycache__/
+.ipynb_checkpoints/
+
+# Notebooks and docs not needed at runtime
+*.ipynb
+README.md
+requirements-local.txt
+Dockerfile
+
+# Dev / OS
+.DS_Store
+.venv/
+venv/
+env/
+
+# Results (root-level only — keep static/data for runtime caches)
+outputs/
+results/
+checkpoints/
+/data/
+/datasets/

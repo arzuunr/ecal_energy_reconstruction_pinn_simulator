@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 from pathlib import Path
 from typing import Dict, List, Tuple
 
@@ -46,56 +47,79 @@ _ABLATION_VERSION = "1.2"  # + 5-fold CV error bars + resolution curve
 
 RESOLUTION_BIN_EDGES = [10, 20, 30, 50, 80, 120, 200, 500]
 
-# ── Optional torch imports (graceful degradation) ─────────────────────────────
-import torch
-import torch.nn as nn
-import torch.optim as optim
-from torch.utils.data import DataLoader, TensorDataset
+# ── Optional torch imports (graceful degradation for Vercel) ──────────────────
+_TORCH_AVAILABLE = False
+try:
+    import torch
+    import torch.nn as nn
+    import torch.optim as optim
+    from torch.utils.data import DataLoader, TensorDataset
+    _TORCH_AVAILABLE = True
+except ImportError:
+    torch = None  # type: ignore
+    nn = None  # type: ignore
+    optim = None  # type: ignore
+    DataLoader = TensorDataset = None  # type: ignore
+
 from sklearn.linear_model import Ridge
 from sklearn.metrics import mean_absolute_error, r2_score
 from sklearn.pipeline import Pipeline
 from sklearn.model_selection import KFold
 from sklearn.preprocessing import PolynomialFeatures, StandardScaler
 
-_TORCH_AVAILABLE = True
-
 from ecal_simulator_complete import CERNECALSimulator
 
 
+def _is_serverless() -> bool:
+    return os.environ.get("VERCEL") == "1" or bool(os.environ.get("AWS_LAMBDA_FUNCTION_NAME"))
+
+
+def _require_torch(operation: str) -> None:
+    if not _TORCH_AVAILABLE:
+        raise RuntimeError(f"{operation} requires PyTorch (install requirements-local.txt)")
+
+
 # ══════════════════════════════════════════════════════════════════════════════
-# PyTorch model definitions
+# PyTorch model definitions (local training only)
 # ══════════════════════════════════════════════════════════════════════════════
 
-class VanillaNN(nn.Module):
-    """Standard FC network trained with pure MSE loss."""
+if not _TORCH_AVAILABLE:
+    class _TorchStub:
+        """Placeholder when PyTorch is not installed (Vercel runtime)."""
+        pass
 
-    def __init__(self, inp: int = 9, width: int = 64) -> None:
-        super().__init__()
-        self.net = nn.Sequential(
-            nn.Linear(inp, width), nn.BatchNorm1d(width), nn.ReLU(), nn.Dropout(0.1),
-            nn.Linear(width, width), nn.BatchNorm1d(width), nn.ReLU(), nn.Dropout(0.1),
-            nn.Linear(width, 32), nn.ReLU(),
-            nn.Linear(32, 1),
-        )
+    VanillaNN = PhysicsPINN = _TorchStub  # type: ignore
+else:
 
-    def forward(self, x):
-        return self.net(x).squeeze(-1)
+    class VanillaNN(nn.Module):
+        """Standard FC network trained with pure MSE loss."""
 
+        def __init__(self, inp: int = 9, width: int = 64) -> None:
+            super().__init__()
+            self.net = nn.Sequential(
+                nn.Linear(inp, width), nn.BatchNorm1d(width), nn.ReLU(), nn.Dropout(0.1),
+                nn.Linear(width, width), nn.BatchNorm1d(width), nn.ReLU(), nn.Dropout(0.1),
+                nn.Linear(width, 32), nn.ReLU(),
+                nn.Linear(32, 1),
+            )
 
-class PhysicsPINN(nn.Module):
-    """FC network with Tanh activations for differentiable physics loss."""
+        def forward(self, x):
+            return self.net(x).squeeze(-1)
 
-    def __init__(self, inp: int = 9, width: int = 64) -> None:
-        super().__init__()
-        self.net = nn.Sequential(
-            nn.Linear(inp, width), nn.Tanh(),
-            nn.Linear(width, width), nn.Tanh(),
-            nn.Linear(width, 32), nn.Tanh(),
-            nn.Linear(32, 1),
-        )
+    class PhysicsPINN(nn.Module):
+        """FC network with Tanh activations for differentiable physics loss."""
 
-    def forward(self, x):
-        return self.net(x).squeeze(-1)
+        def __init__(self, inp: int = 9, width: int = 64) -> None:
+            super().__init__()
+            self.net = nn.Sequential(
+                nn.Linear(inp, width), nn.Tanh(),
+                nn.Linear(width, width), nn.Tanh(),
+                nn.Linear(width, 32), nn.Tanh(),
+                nn.Linear(32, 1),
+            )
+
+        def forward(self, x):
+            return self.net(x).squeeze(-1)
 
 
 def pinn_physics_loss(
@@ -358,6 +382,7 @@ def _state_to_lists(sd) -> dict:
 
 def _build_model_from_state(state_lists: dict, arch: str, inp: int = 9, width: int = 64):
     """Reconstruct a VanillaNN or PhysicsPINN from a serialised state dict."""
+    _require_torch("Model rebuild")
     ModelClass = VanillaNN if arch == "vanilla" else PhysicsPINN
     model = ModelClass(inp=inp, width=width)
     model.load_state_dict({k: torch.tensor(np.array(v)) for k, v in state_lists.items()})
@@ -371,6 +396,61 @@ def _reconstruct_scaler(mean_list, scale_list) -> "StandardScaler":
     sc.scale_ = np.array(scale_list, dtype=np.float64)
     sc.n_features_in_ = len(mean_list)
     return sc
+
+
+def _np_linear(x: np.ndarray, layer_idx: int, state: dict) -> np.ndarray:
+    W = np.asarray(state[f"net.{layer_idx}.weight"], dtype=np.float64)
+    b = np.asarray(state[f"net.{layer_idx}.bias"], dtype=np.float64)
+    return x @ W.T + b
+
+
+def _np_batch_norm(x: np.ndarray, layer_idx: int, state: dict, eps: float = 1e-5) -> np.ndarray:
+    weight = np.asarray(state[f"net.{layer_idx}.weight"], dtype=np.float64)
+    bias = np.asarray(state[f"net.{layer_idx}.bias"], dtype=np.float64)
+    running_mean = np.asarray(state[f"net.{layer_idx}.running_mean"], dtype=np.float64)
+    running_var = np.asarray(state[f"net.{layer_idx}.running_var"], dtype=np.float64)
+    x_norm = (x - running_mean) / np.sqrt(running_var + eps)
+    return x_norm * weight + bias
+
+
+def _numpy_mlp_predict(x_scaled: np.ndarray, state: dict, arch: str) -> float:
+    """Run cached FC weights without PyTorch (Vercel / lightweight deploy)."""
+    x = np.asarray(x_scaled, dtype=np.float64).reshape(1, -1)
+    if arch == "vanilla":
+        steps = [
+            ("linear", 0),
+            ("bn", 1),
+            ("relu",),
+            ("linear", 4),
+            ("bn", 5),
+            ("relu",),
+            ("linear", 8),
+            ("relu",),
+            ("linear", 10),
+        ]
+    else:
+        steps = [
+            ("linear", 0),
+            ("tanh",),
+            ("linear", 2),
+            ("tanh",),
+            ("linear", 4),
+            ("tanh",),
+            ("linear", 6),
+        ]
+
+    for step in steps:
+        kind = step[0]
+        if kind == "linear":
+            x = _np_linear(x, step[1], state)
+        elif kind == "bn":
+            x = _np_batch_norm(x, step[1], state)
+        elif kind == "relu":
+            x = np.maximum(x, 0.0)
+        elif kind == "tanh":
+            x = np.tanh(x)
+
+    return float(x.ravel()[0])
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -406,6 +486,7 @@ def compute_reconstruction_metrics(
     5. Train VanillaNN (MSE) and PhysicsPINN (MSE + physics constraints).
     6. Evaluate on held-out test set; persist metrics + model artifacts.
     """
+    _require_torch("compute_reconstruction_metrics")
     train_size = int(train_fraction * dataset_size)
     test_size  = dataset_size - train_size
     if test_size < 1000:
@@ -731,13 +812,14 @@ def compute_ablation_metrics(
     """
     Ablation: E_dep included (baseline) vs shape-only (indices 1–8).
 
-    Trains:
+    Trains (local PyTorch only):
       • VanillaNN baseline & shape-only
       • GH-PINN baseline & shape-only, each at λ ∈ {0.01, 0.1}
 
     Returns metrics for thesis comparison: performance drop when E_dep is removed,
     and which λ_phys is better per PINN variant.
     """
+    _require_torch("compute_ablation_metrics")
     if lambda_values is None:
         lambda_values = [0.01, 0.1]
 
@@ -1153,6 +1235,11 @@ def load_or_compute_ablation_metrics(
                 return cached
 
             if size_ok and cached.get("configurations") and needs_history:
+                if _is_serverless():
+                    logger.warning(
+                        "Ablation cache missing training history — serving cached metrics on serverless."
+                    )
+                    return cached
                 logger.info("Ablation metrics present but missing training history — supplementing …")
                 cached = supplement_ablation_training_history(cached)
                 with open(path, "w", encoding="utf-8") as f:
@@ -1160,9 +1247,20 @@ def load_or_compute_ablation_metrics(
                 logger.info("Updated ablation cache with training history at %s", path)
                 return cached
 
+            if _is_serverless():
+                raise RuntimeError(
+                    f"Stale ablation cache at {path} — recompute locally and redeploy."
+                )
             logger.info("Ablation cache stale — recomputing …")
         except (json.JSONDecodeError, KeyError) as e:
+            if _is_serverless():
+                raise RuntimeError(f"Corrupt ablation cache at {path}: {e}") from e
             logger.warning("Ablation cache corrupt (%s) — recomputing …", e)
+
+    if _is_serverless():
+        raise FileNotFoundError(
+            f"Ablation cache missing at {path}. Commit static/data/metrics_ablation.json."
+        )
 
     results = compute_ablation_metrics(**kwargs)
     with open(path, "w", encoding="utf-8") as f:
@@ -1215,9 +1313,15 @@ def apply_reconstruction(
 
     # ── NN helper ─────────────────────────────────────────────────────────────
     def nn_predict(model_obj, state_key: str, arch: str) -> float:
+        state = artifacts.get(state_key)
+        if state and not _TORCH_AVAILABLE:
+            ps = _numpy_mlp_predict(feat_scaled, state, arch)
+            pred = float(scaler_y.inverse_transform(np.array([[ps]])).ravel()[0])
+            return float(np.clip(pred, 0.05, 5000.0))
+
         model = model_obj
-        if model is None and artifacts.get(state_key):
-            model = _build_model_from_state(artifacts[state_key], arch)
+        if model is None and state:
+            model = _build_model_from_state(state, arch)
         if model is None:
             return float(np.clip(E_dep / max(sf_global, 1e-9), 0.05, 5000.0))
         model.eval()
@@ -1254,6 +1358,7 @@ def load_or_compute_metrics(cache_path: str, **kwargs) -> Dict:
     """
     path = Path(cache_path)
     path.parent.mkdir(parents=True, exist_ok=True)
+    serverless = _is_serverless()
 
     if path.exists():
         try:
@@ -1269,9 +1374,14 @@ def load_or_compute_metrics(cache_path: str, **kwargs) -> Dict:
                 logger.info(
                     "Loaded reconstruction metrics from %s (v%s)", path, _PIPELINE_VERSION
                 )
-                # Rebuild live model objects from serialised state dicts
                 arts = cached["model_artifacts"]
-                if arts.get("vanilla_state"):
+                arts["_scaler_X"] = _reconstruct_scaler(
+                    arts["scaler_X_mean"], arts["scaler_X_scale"]
+                )
+                arts["_scaler_y"] = _reconstruct_scaler(
+                    arts["scaler_y_mean"], arts["scaler_y_scale"]
+                )
+                if _TORCH_AVAILABLE and arts.get("vanilla_state"):
                     try:
                         device = "cuda" if torch.cuda.is_available() else "cpu"
                         arts["_vanilla_model"] = _build_model_from_state(
@@ -1280,24 +1390,29 @@ def load_or_compute_metrics(cache_path: str, **kwargs) -> Dict:
                         arts["_pinn_model"] = _build_model_from_state(
                             arts["pinn_state"], "pinn"
                         ).to(device)
-                        arts["_scaler_X"] = _reconstruct_scaler(
-                            arts["scaler_X_mean"], arts["scaler_X_scale"]
-                        )
-                        arts["_scaler_y"] = _reconstruct_scaler(
-                            arts["scaler_y_mean"], arts["scaler_y_scale"]
-                        )
                         arts["_device"] = device
                         logger.info("Rebuilt PyTorch models from cached state dicts.")
                     except Exception as e:
                         logger.warning("Could not rebuild models from cache: %s", e)
                 return cached
+            elif serverless:
+                raise RuntimeError(
+                    f"Stale metrics cache at {path} — recompute locally and redeploy."
+                )
             else:
                 logger.info(
                     "Cache stale (v%s ≠ %s or missing artifacts) — recomputing …",
                     cached.get("pipeline_version", "unknown"), _PIPELINE_VERSION,
                 )
         except (json.JSONDecodeError, KeyError) as e:
+            if serverless:
+                raise RuntimeError(f"Corrupt metrics cache at {path}: {e}") from e
             logger.warning("Cache corrupt (%s) — recomputing metrics …", e)
+
+    if serverless:
+        raise FileNotFoundError(
+            f"Metrics cache missing at {path}. Run training locally and commit static/data/*.json."
+        )
 
     metrics = compute_reconstruction_metrics(**kwargs)
 

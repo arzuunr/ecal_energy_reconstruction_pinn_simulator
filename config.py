@@ -1,6 +1,11 @@
 """
 Configuration constants for CMS detector visualization
 """
+import os
+
+# Deployment (Vercel / other serverless hosts set VERCEL=1)
+IS_VERCEL = os.environ.get("VERCEL") == "1"
+IS_SERVERLESS = IS_VERCEL or bool(os.environ.get("AWS_LAMBDA_FUNCTION_NAME"))
 
 # Event generation
 EVENTS_COUNT = 300  # Subset served to 3D visualizer (WebGL-safe)
@@ -12,6 +17,7 @@ COLLISION_ENERGY_GEV = 8000  # 8 TeV (CMS Run-2)
 EVENTS_SEED = 42  # For reproducibility
 METRICS_CACHE_PATH = "static/data/reconstruction_metrics.json"
 METRICS_ABLATION_CACHE_PATH = "static/data/metrics_ablation.json"
+EVENTS_BOOTSTRAP_PATH = "static/data/viz_events_bootstrap.json"
 METRICS_LAMBDA_PHYS = 0.01
 PILE_UP_MU = 6.0          # CMS 2011 Run-B average pile-up interactions
 
@@ -54,8 +60,8 @@ API_HOST = "0.0.0.0"
 API_PORT = 5001
 API_DEBUG = True
 
-# Database
-DATABASE_PATH = "events.db"
+# Database (ephemeral on serverless — events loaded from bootstrap JSON)
+DATABASE_PATH = "/tmp/events.db" if IS_SERVERLESS else "events.db"
 
 # Frontend
 FRONTEND_TITLE = "CMS Particle Detector - Interactive Event Visualization"

@@ -3,6 +3,7 @@ Flask backend for CMS Particle Detector Interactive Visualization
 Serves pre-generated collision events and detector geometry
 """
 import json
+import threading
 import numpy as np
 from datetime import datetime
 from pathlib import Path
@@ -19,6 +20,7 @@ from config import (
     METRICS_DATASET_SIZE, TRAIN_FRACTION, METRICS_CACHE_PATH,
     METRICS_ABLATION_CACHE_PATH, METRICS_LAMBDA_PHYS,
     VISUALIZATION_EVENT_COUNT, PILE_UP_MU,
+    IS_SERVERLESS, EVENTS_BOOTSTRAP_PATH,
 )
 from database import EventDatabase
 from ecal_simulator_complete import CERNECALSimulator
@@ -93,6 +95,107 @@ db = None
 simulator = None
 events_cache = None
 reconstruction_metrics = None
+_initialized = False
+_init_lock = threading.Lock()
+
+
+def _geometry_configs() -> list:
+    return [
+        {
+            'name': 'ECAL',
+            'color': SUBDETECTOR_COLORS['ECAL'],
+            'radius_cm': 130,
+            'min_eta': -2.5,
+            'max_eta': 2.5,
+            'description': 'Electromagnetic Calorimeter (Lead Tungstate)'
+        },
+        {
+            'name': 'HCAL',
+            'color': SUBDETECTOR_COLORS['HCAL'],
+            'radius_cm': 180,
+            'min_eta': -3.0,
+            'max_eta': 3.0,
+            'description': 'Hadron Calorimeter'
+        },
+        {
+            'name': 'Tracker',
+            'color': SUBDETECTOR_COLORS['Tracker'],
+            'radius_cm': 110,
+            'min_eta': -2.5,
+            'max_eta': 2.5,
+            'description': 'Silicon Tracker'
+        },
+        {
+            'name': 'Muon',
+            'color': SUBDETECTOR_COLORS['Muon'],
+            'radius_cm': 700,
+            'min_eta': -2.4,
+            'max_eta': 2.4,
+            'description': 'Muon Chambers'
+        }
+    ]
+
+
+def _load_events_from_bootstrap(db: EventDatabase) -> bool:
+    """Hydrate SQLite from pre-exported JSON (serverless cold starts)."""
+    path = Path(EVENTS_BOOTSTRAP_PATH)
+    if not path.exists():
+        return False
+
+    with open(path, 'r', encoding='utf-8') as f:
+        payload = json.load(f)
+
+    db.clear_all()
+    geometry = payload.get('geometry') or _geometry_configs()
+    normalized = []
+    for g in geometry:
+        normalized.append({
+            'name': g.get('name') or g.get('subdetector_name'),
+            'color': g.get('color') or g.get('color_hex'),
+            'radius_cm': g.get('radius_cm'),
+            'min_eta': g.get('min_eta'),
+            'max_eta': g.get('max_eta'),
+            'description': g.get('description'),
+        })
+    db.insert_detector_geometry(normalized)
+
+    for ev in payload.get('events', []):
+        db.insert_event(
+            event_id=ev['event_id'],
+            collision_energy=ev['collision_energy'],
+            particles=ev['particles'],
+            ecal_clusters=ev['ecal_clusters'],
+            hcal_clusters=ev['hcal_clusters'],
+            timestamp=ev['timestamp'],
+            reconstruction_meta=ev.get('reconstruction_meta'),
+        )
+
+    for stats in payload.get('statistics', []):
+        db.insert_statistics(
+            event_id=stats['event_id'],
+            invariant_masses=stats['invariant_masses'],
+            pt_distribution=stats['pt_distribution'],
+            energy_sum=stats['energy_sum'],
+            particle_count=stats['particle_count'],
+        )
+
+    logger.info(
+        "✓ Loaded %d visualization events from bootstrap JSON",
+        len(payload.get('events', [])),
+    )
+    return True
+
+
+def ensure_initialized() -> None:
+    """Lazy init for Vercel serverless (import does not run app.run / init_data)."""
+    global _initialized
+    if _initialized:
+        return
+    with _init_lock:
+        if _initialized:
+            return
+        init_data()
+        _initialized = True
 
 
 def init_data():
@@ -104,7 +207,7 @@ def init_data():
 
     # ── Delete stale cache (wrong pipeline version) before loading ───────────
     cache_path_obj = Path(METRICS_CACHE_PATH)
-    if cache_path_obj.exists():
+    if not IS_SERVERLESS and cache_path_obj.exists():
         try:
             import json as _json
             with open(cache_path_obj, 'r', encoding='utf-8') as _f:
@@ -140,47 +243,15 @@ def init_data():
         events_cache = db.get_all_events_summary(limit=viz_count)
         return
 
+    if IS_SERVERLESS and _load_events_from_bootstrap(db):
+        events_cache = db.get_all_events_summary(limit=viz_count)
+        return
+
     logger.info("Generating %d visualization events (WebGL-safe subset)...", viz_count)
     db.clear_all()
 
     simulator = CERNECALSimulator(seed=EVENTS_SEED + 1)
-    
-    # Insert detector geometry
-    geometry_configs = [
-        {
-            'name': 'ECAL',
-            'color': SUBDETECTOR_COLORS['ECAL'],
-            'radius_cm': 130,
-            'min_eta': -2.5,
-            'max_eta': 2.5,
-            'description': 'Electromagnetic Calorimeter (Lead Tungstate)'
-        },
-        {
-            'name': 'HCAL',
-            'color': SUBDETECTOR_COLORS['HCAL'],
-            'radius_cm': 180,
-            'min_eta': -3.0,
-            'max_eta': 3.0,
-            'description': 'Hadron Calorimeter'
-        },
-        {
-            'name': 'Tracker',
-            'color': SUBDETECTOR_COLORS['Tracker'],
-            'radius_cm': 110,
-            'min_eta': -2.5,
-            'max_eta': 2.5,
-            'description': 'Silicon Tracker'
-        },
-        {
-            'name': 'Muon',
-            'color': SUBDETECTOR_COLORS['Muon'],
-            'radius_cm': 700,
-            'min_eta': -2.4,
-            'max_eta': 2.4,
-            'description': 'Muon Chambers'
-        }
-    ]
-    db.insert_detector_geometry(geometry_configs)
+    db.insert_detector_geometry(_geometry_configs())
     
     rng = np.random.RandomState(EVENTS_SEED + 2)
     artifacts = reconstruction_metrics['model_artifacts']
@@ -676,7 +747,7 @@ def index():
         models.get('VanillaNN', {}).get('R2', 0.0),
         models.get('GH-PINN',   {}).get('R2', 0.0),
     ]
-    if any(r2 >= 0.9999 for r2 in nn_r2_values):
+    if not IS_SERVERLESS and any(r2 >= 0.9999 for r2 in nn_r2_values):
         logger.warning(
             'Suspiciously high R² detected (%.4f / %.4f) — deleting cache and retraining.',
             nn_r2_values[0], nn_r2_values[1],
@@ -706,8 +777,13 @@ def serve_static(filename: str):
 
 
 @app.before_request
-def log_request():
-    """Log incoming requests"""
+def prepare_request():
+    """Lazy-init data and log incoming requests."""
+    if request.path.startswith('/static/'):
+        return
+    if request.endpoint in ('serve_gltf', 'serve_static'):
+        return
+    ensure_initialized()
     logger.debug(f"{request.method} {request.path}")
 
 
